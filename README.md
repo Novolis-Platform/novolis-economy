@@ -60,7 +60,7 @@ For NuGet.org and Visual Studio, the **embedded** README.md inside each package 
 
 **Breaking:** PackageId `Novolis.Economy` is retired. Replace `PackageReference Include="Novolis.Economy"` with `Novolis.Economy.Core` (see [docs/design.md](docs/design.md)).
 
-Not a game engine and not spatial simulation. Product hosts compose these packages from GitHub Packages (`2026.1.*`).
+Not a game engine and not spatial simulation. Product hosts compose these packages from GitHub Packages (`2027.0.*`).
 
 ## Build
 

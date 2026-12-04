@@ -8,7 +8,7 @@
 
 Bounded-minimum (BM) economic authority: immutable `EconomyState`, positions,
 claims, transactions, ledgers, and invariant-preserving atomic transitions.
-PackageId: `Novolis.Economy.Core` (`2026.1.*` on GitHub Packages). Normative types and rules: [`SPEC.md`](SPEC.md).
+PackageId: `Novolis.Economy.Core` (`2027.0.*` on GitHub Packages). Normative types and rules: [`SPEC.md`](SPEC.md).
 
 This package is the **economic authority**. Domain packages and Simulation
 depend on it. Simulation owns clocks, phases, model composition, and period

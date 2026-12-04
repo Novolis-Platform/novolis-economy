@@ -1,6 +1,6 @@
 # Release
 
-Packages publish as `Novolis.Economy.*` on GitHub Packages under the `2026.1.*` line.
+Packages publish as `Novolis.Economy.*` on GitHub Packages under the `2027.0.*` line.
 
 ## 2026.1.x — Exogenous export
 
@@ -14,7 +14,7 @@ Packages publish as `Novolis.Economy.*` on GitHub Packages under the `2026.1.*` 
   `Novolis.Economy.Abstractions` owns model-neutral contracts.
 - Core is the authority for positions, claims, transactions, and invariants.
   Simulation owns clocks, model composition, and period execution.
-- Dogfood (`NearSol`, Tramp*, EconomyBoard) and Sins (`Novolis.Economy.Core` only) consume GPR `2026.1.*`.
+- Dogfood (`NearSol`, Tramp*, EconomyBoard) and Sins (`Novolis.Economy.Core` only) consume GPR `2027.0.*`.
 
 ## 2026.1.x — Households, regions, labor, comfort
 
@@ -90,4 +90,4 @@ dotnet pack Novolis.Economy.slnx -c Release -o artifacts/packages
 
 ## Versioning
 
-Bump via `build/version.json` / `build/version.props` per governance; consumers pin `2026.1.*` from GPR.
+Bump via `build/version.json` / `build/version.props` per governance; consumers pin `2027.0.*` from GPR.
