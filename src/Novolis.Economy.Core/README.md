@@ -273,6 +273,6 @@ Over-time behaviours (`EconomyCoreOverTimeTests`): multi-period cash conservatio
 dotnet add package Novolis.Economy.Core
 ```
 
-**Prerequisites:** [.NET 10 SDK](https://dotnet.microsoft.com/download) (`net10.0`).
+**Prerequisites:** [.NET 11 SDK](https://dotnet.microsoft.com/download) (`net11.0`).
 
 
