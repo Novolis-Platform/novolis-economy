@@ -11,27 +11,6 @@ public static class CoreMonetaryBridge
     EconomyWorld world,
     FirmId firmId,
     Core.LegalEntityKind kind,
-    Money openingCash = default)
-  {
-    var id = firmId.AsCore();
-    if (!world.CoreState.Entities.TryGetValue(id, out var existing))
-    {
-      var entities = new Dictionary<LegalEntityId, Core.LegalEntity>(world.CoreState.Entities)
-      {
-        [id] = new Core.LegalEntity(id, kind, Money.Zero)
-      };
-      world.CoreState = world.CoreState with { Entities = entities };
-    }
-    else if (existing.Kind != kind)
-    {
-      var entities = new Dictionary<LegalEntityId, Core.LegalEntity>(world.CoreState.Entities)
-      {
-        [id] = existing with { Kind = kind }
-      };
-      world.CoreState = world.CoreState with { Entities = entities };
-    }
-
-    if (openingCash.Amount != 0m)
-      world.CoreState = CashLedger.SetCash(world.CoreState, id, openingCash);
-  }
+    Money openingCash = default) =>
+    CoreMonetaryBridgeEnsure.EnsureEntity(world, firmId, kind, openingCash);
 }

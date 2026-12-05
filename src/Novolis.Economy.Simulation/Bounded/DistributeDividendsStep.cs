@@ -17,33 +17,6 @@ public sealed class DistributeDividendsStep : IBoundedPeriodStep
 {
     public string Name => "14_DistributeDividends";
 
-    public BoundedPeriodState Execute(BoundedPeriodState current)
-    {
-        var state = current;
-        var retention = state.Specification.Dividends.RetainedCashFloor;
-
-        foreach (var firm in state.Entities.Values.Where(e => e.Kind == CoreLegalEntityKind.Firm))
-        {
-            var distributable = CashLedger.Balance(state, firm.Id).Amount - retention;
-            if (distributable <= 0m)
-                continue;
-
-            var holdings = state.ShareHoldings.Where(h => h.Issuer.Equals(firm.Id) && h.Units > 0m).ToList();
-            var totalUnits = holdings.Sum(h => h.Units);
-            if (totalUnits <= 0m)
-                continue;
-
-            foreach (var h in holdings)
-            {
-                var share = Money.From(distributable * (h.Units / totalUnits));
-                if (share.Amount <= 0m)
-                    continue;
-                state = state.WithEconomy(ObligationEngine.Create(
-                    state, firm.Id, h.Owner, share, state.Period, ObligationKind.Dividend));
-            }
-        }
-
-        // Immediately settle dividends created this period
-        return state.WithEconomy(ObligationEngine.SettleDue(state));
-    }
+    public BoundedPeriodState Execute(BoundedPeriodState current) =>
+        DistributeDividendsStepLogic.Apply(current);
 }

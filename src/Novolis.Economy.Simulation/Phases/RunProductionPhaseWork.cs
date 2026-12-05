@@ -70,10 +70,7 @@ internal static class RunProductionPhaseWork
     if (produced.Value <= 0m)
       return false;
 
-    var usedLabor = produced.Value * world.Policy.LaborHoursPerOutputUnit;
-    world.AllocatedLaborHours[planKey.Firm] = Math.Max(0m, labor - usedLabor);
-    context.State.AppendEvent(new BatchProduced(
-      hour, planKey.Firm, planKey.Facility, planKey.Product, produced, unitCost));
+    RunProductionPhaseRecord.Record(world, context, hour, planKey, produced, unitCost, labor);
     return true;
   }
 }

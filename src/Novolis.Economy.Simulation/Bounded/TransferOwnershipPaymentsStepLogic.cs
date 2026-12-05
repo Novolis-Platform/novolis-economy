@@ -95,53 +95,11 @@ internal static class TransferOwnershipPaymentsStepLogic
       return false;
 
     var cost = Money.From(qty * price.UnitPrice.Amount);
-    try
-    {
-      var asset = state.AssetFor(price.ResourceId);
-      next = state.WithEconomy(CashLedger.EnsurePosition(state, buyerId));
-      next = next.WithEconomy(CashLedger.EnsurePosition(next, holding.Owner));
-      next = next.WithEconomy(EconomicTransactionEngine.Apply(
-        next,
-        EconomicTransaction.Create(
-          next,
-          [
-            new PositionChange(EconomicIdentity.For(holding.Owner), asset, -qty, cohort.RegionId),
-            new PositionChange(EconomicIdentity.For(buyerId), asset, qty, cohort.RegionId),
-            new PositionChange(
-              EconomicIdentity.For(buyerId),
-              next.MonetaryAssetId,
-              -cost.Amount,
-              Region: null),
-            new PositionChange(
-              EconomicIdentity.For(holding.Owner),
-              next.MonetaryAssetId,
-              cost.Amount,
-              Region: null),
-          ],
-          "posted-price-purchase")));
-      next = next.WithEconomy(PositionLedger.UpdateLegacyResourceProjection(
-        next,
-        holding.Owner,
-        cohort.RegionId,
-        price.ResourceId,
-        holding.Quantity - qty));
-      next = next.WithEconomy(PositionLedger.UpdateLegacyResourceProjection(
-        next,
-        buyerId,
-        cohort.RegionId,
-        price.ResourceId,
-        PositionLedger.GetQuantity(
-          next,
-          EconomicIdentity.For(buyerId),
-          cohort.RegionId,
-          asset)));
-      budget = budget - cost;
-      next = next.WithFlows(next.Flows.RecordCashMoved(cost));
-      return true;
-    }
-    catch (InvalidOperationException)
-    {
+    if (!TransferOwnershipPaymentsStepPurchase.TryApply(
+          state, cohort, buyerId, price, holding, cost, qty, out next))
       return false;
-    }
+
+    budget = budget - cost;
+    return true;
   }
 }

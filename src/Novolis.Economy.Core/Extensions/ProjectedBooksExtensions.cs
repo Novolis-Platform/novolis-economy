@@ -34,63 +34,8 @@ public static class ProjectedBooksExtensions
     }
 
     /// <summary>Projected BS for one entity.</summary>
-    public static ProjectedBalanceSheet ProjectedBooks(this EconomyState state, LegalEntityId id)
-    {
-        if (!state.Entities.TryGetValue(id, out var entity))
-            throw new InvalidOperationException($"Unknown entity {id}.");
-
-        var cash = CashLedger.Balance(state, entity.Id);
-        var depositsHeld = DepositLedger.TotalFor(state, id);
-        var loansRecv = Money.From(
-            ClaimLedger.LoanView(state)
-                .Where(l => l.Lender.Equals(id) && l.Status is LoanStatus.Performing or LoanStatus.Delinquent)
-                .Sum(l => l.PrincipalOutstanding.Amount));
-        var loansPay = Money.From(
-            ClaimLedger.LoanView(state)
-                .Where(l => l.Borrower.Equals(id) && l.Status is LoanStatus.Performing or LoanStatus.Delinquent)
-                .Sum(l => l.PrincipalOutstanding.Amount));
-        var obRecv = Money.From(
-            state.Obligations
-                .Where(o => o.Creditor.Equals(id) && o.Status is ObligationStatus.Pending or ObligationStatus.Delinquent)
-                .Sum(o => o.Amount.Amount));
-        var obPay = Money.From(
-            state.Obligations
-                .Where(o => o.Debtor.Equals(id) && o.Status is ObligationStatus.Pending or ObligationStatus.Delinquent)
-                .Sum(o => o.Amount.Amount));
-
-        var (holdingsValued, unpriced) = state.HoldingsValuation(id);
-
-        var depositLiab = entity.Kind == LegalEntityKind.Bank
-            ? Money.From(state.Deposits.Where(d => d.Bank.Equals(id)).Sum(d => d.Balance.Amount))
-            : Money.Zero;
-
-        var undrawn = Money.From(
-            state.CreditFacilities.Values
-                .Where(f => f.Borrower.Equals(id) && f.IsCommitted)
-                .Sum(f => f.Available.Amount));
-
-        var assets = Money.From(
-            cash.Amount + depositsHeld.Amount + loansRecv.Amount + obRecv.Amount + holdingsValued.Amount);
-        var liabilities = Money.From(depositLiab.Amount + loansPay.Amount + obPay.Amount);
-        var net = Money.From(assets.Amount - liabilities.Amount);
-
-        return new ProjectedBalanceSheet(
-            Id: id,
-            Kind: entity.Kind,
-            Cash: cash,
-            DepositsHeld: depositsHeld,
-            LoansReceivable: loansRecv,
-            ObligationsReceivable: obRecv,
-            HoldingsValued: holdingsValued,
-            HoldingsUnpricedQuantity: unpriced,
-            DepositLiabilities: depositLiab,
-            LoansPayable: loansPay,
-            ObligationsPayable: obPay,
-            UndrawnCommittedCredit: undrawn,
-            TotalAssets: assets,
-            TotalLiabilities: liabilities,
-            NetWorth: net);
-    }
+    public static ProjectedBalanceSheet ProjectedBooks(this EconomyState state, LegalEntityId id) =>
+        ProjectedBooksExtensionsWork.Build(state, id);
 
     /// <summary>Projected BS for every entity.</summary>
     public static IReadOnlyList<ProjectedBalanceSheet> ProjectedEntityBooks(this EconomyState state) =>

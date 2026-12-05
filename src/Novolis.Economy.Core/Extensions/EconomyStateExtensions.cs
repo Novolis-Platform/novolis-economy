@@ -119,82 +119,16 @@ public static class EconomyStateExtensions
         state.Entities.Values.Select(e => state.InsightFor(e.Id)).ToList();
 
     /// <summary>Financial insight for one entity.</summary>
-    public static EntityFinancialInsight InsightFor(this EconomyState state, LegalEntityId id)
-    {
-        if (!state.Entities.TryGetValue(id, out var entity))
-            throw new InvalidOperationException($"Unknown entity {id}.");
-
-        var liq = Liquidity.Of(state, id);
-        var solvency = Liquidity.SimpleSolvency(state, id);
-        var asBorrower = Money.From(
-            ClaimLedger.LoanView(state)
-                .Where(l => l.Borrower.Equals(id) && l.Status is LoanStatus.Performing or LoanStatus.Delinquent)
-                .Sum(l => l.PrincipalOutstanding.Amount));
-        var asLender = Money.From(
-            ClaimLedger.LoanView(state)
-                .Where(l => l.Lender.Equals(id) && l.Status is LoanStatus.Performing or LoanStatus.Delinquent)
-                .Sum(l => l.PrincipalOutstanding.Amount));
-        var receivable = Money.From(
-            state.Obligations
-                .Where(o => o.Creditor.Equals(id) && o.Status == ObligationStatus.Pending)
-                .Sum(o => o.Amount.Amount));
-
-        return new EntityFinancialInsight(
-            Id: id,
-            Kind: entity.Kind,
-            Cash: CashLedger.Balance(state, entity.Id),
-            Deposits: DepositLedger.TotalFor(state, id),
-            LoansAsBorrower: asBorrower,
-            LoansAsLender: asLender,
-            UndrawnCommittedCredit: liq.UndrawnCommittedCredit,
-            PendingObligationsDue: liq.DueNow,
-            PendingObligationsReceivable: receivable,
-            Liquidity: liq,
-            SimpleSolvency: solvency,
-            IsIlliquid: liq.Surplus.Amount < 0m,
-            IsInsolventHint: solvency.Amount < 0m);
-    }
+    public static EntityFinancialInsight InsightFor(this EconomyState state, LegalEntityId id) =>
+        EconomyStateInsightForEntityWork.Build(state, id);
 
     /// <summary>Region insights for all regions.</summary>
     public static IReadOnlyList<RegionInsight> RegionInsights(this EconomyState state) =>
         state.Regions.Values.Select(r => state.InsightFor(r.Id)).ToList();
 
     /// <summary>Capacity / labor insight for one region.</summary>
-    public static RegionInsight InsightFor(this EconomyState state, RegionId regionId)
-    {
-        if (!state.Regions.TryGetValue(regionId, out var region))
-            throw new InvalidOperationException($"Unknown region {regionId}.");
-
-        var households = RegionCapacity.OccupiedLiving(state, regionId);
-        var remainingLiving = RegionCapacity.RemainingLiving(state, region);
-        var installed = RegionCapacity.InstalledProductionSpace(state, regionId);
-        var remainingProd = RegionCapacity.RemainingProduction(state, region);
-        var logisticsLoad = RegionCapacity.LogisticsLoad(state, regionId);
-        var remainingLog = RegionCapacity.RemainingLogistics(state, region);
-        var labor = LaborSupply.Calculate(state, regionId);
-        var activities = state.Activities.Values.Count(a => a.RegionId.Equals(regionId));
-        var holdings = PositionLedger.ResourceView(state)
-            .Where(h => h.RegionId.Equals(regionId))
-            .Sum(h => h.Quantity);
-
-        return new RegionInsight(
-            Id: regionId,
-            LivingCapacity: region.LivingCapacity,
-            Households: households,
-            RemainingLiving: remainingLiving,
-            LivingUtilization: Utilization(households, region.LivingCapacity),
-            ProductionCapacity: region.ProductionCapacity,
-            InstalledProductionSpace: installed,
-            RemainingProduction: remainingProd,
-            ProductionUtilization: Utilization(installed, region.ProductionCapacity),
-            LogisticsCapacity: region.LogisticsCapacity,
-            LogisticsLoad: logisticsLoad,
-            RemainingLogistics: remainingLog,
-            LogisticsUtilization: Utilization(logisticsLoad, region.LogisticsCapacity),
-            LaborSupplyHours: labor,
-            ActivityCount: activities,
-            HoldingQuantity: holdings);
-    }
+    public static RegionInsight InsightFor(this EconomyState state, RegionId regionId) =>
+        EconomyStateInsightForRegionWork.Build(state, regionId);
 
     /// <summary>Cohort insights for all cohorts.</summary>
     public static IReadOnlyList<CohortInsight> CohortInsights(this EconomyState state) =>
@@ -261,6 +195,6 @@ public static class EconomyStateExtensions
             LoanPrincipalOutstanding: state.LoanPrincipalOutstanding());
     }
 
-    private static decimal Utilization(decimal used, decimal capacity) =>
+    internal static decimal Utilization(decimal used, decimal capacity) =>
         capacity <= 0m ? (used > 0m ? 1m : 0m) : Math.Clamp(used / capacity, 0m, decimal.MaxValue);
 }

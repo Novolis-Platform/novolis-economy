@@ -16,40 +16,8 @@ public static class HaulCostEstimator
     VehicleClass vehicle,
     Money wageRatePerHour,
     Money fuelUnitCost,
-    TransitProfile profile = TransitProfile.StandardCommercial)
-  {
-    long hours = 0;
-    decimal fuel = 0m;
-    var tolls = 0m;
-    var factors = TransitProfiles.Factors(profile);
-    foreach (var legId in itinerary.CorridorIds)
-    {
-      if (!corridors.TryGetValue(legId, out var leg))
-      {
-        continue;
-      }
-
-      var legHours = TransitProfiles.EffectiveHours(leg, profile);
-      hours += legHours;
-      fuel += ItineraryPlanner.FuelBurnForLeg(leg, vehicle, profile).Value;
-      tolls += leg.Toll.Amount;
-    }
-
-    var crewHours = hours * vehicle.CrewLaborPerUnderwayHour;
-    var fuelCost = Money.From(fuel * fuelUnitCost.Amount);
-    var crewCost = Money.From(crewHours * wageRatePerHour.Amount);
-    var tollMoney = Money.From(tolls);
-    var wear = hours * factors.WearPerUnderwayHour;
-    return new HaulCostEstimate(
-      hours,
-      fuel,
-      tollMoney,
-      crewHours,
-      fuelCost,
-      crewCost,
-      Money.From(fuelCost.Amount + tollMoney.Amount + crewCost.Amount),
-      wear);
-  }
+    TransitProfile profile = TransitProfile.StandardCommercial) =>
+    HaulCostEstimatorWork.Estimate(itinerary, corridors, vehicle, wageRatePerHour, fuelUnitCost, profile);
 
   /// <summary>Builds a one-leg itinerary from a corridor id.</summary>
   public static Itinerary SingleLeg(TransportCorridorId corridorId) =>

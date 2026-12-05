@@ -51,29 +51,8 @@ public static class FirmLedgerExtensions
     }
 
     /// <summary>Balance sheet in presentation amounts (unclosed books: equity includes net income).</summary>
-    public static BalanceSheet BalanceSheet(this FirmLedger ledger)
-    {
-        var cash = ledger.Balance(AccountRole.Cash);
-        var inventory = ledger.Balance(AccountRole.Inventory);
-        var ar = ledger.Balance(AccountRole.AccountsReceivable);
-        var notesR = ledger.Balance(AccountRole.NotesReceivable);
-        var assets = Money.From(cash.Amount + inventory.Amount + ar.Amount + notesR.Amount);
-
-        var ap = PresentCredit(ledger.Balance(AccountRole.AccountsPayable));
-        var wagesPay = PresentCredit(ledger.Balance(AccountRole.WagesPayable));
-        var notesP = PresentCredit(ledger.Balance(AccountRole.NotesPayable));
-        var liabilities = Money.From(ap.Amount + wagesPay.Amount + notesP.Amount);
-
-        var equity = PresentCredit(ledger.Balance(AccountRole.Equity));
-        var pl = ledger.IncomeStatement();
-        var equityAndRetained = Money.From(equity.Amount + pl.NetIncome.Amount);
-        var liabAndEquity = Money.From(liabilities.Amount + equityAndRetained.Amount);
-
-        return new BalanceSheet(
-            cash, inventory, ar, notesR, assets,
-            ap, wagesPay, notesP, liabilities,
-            equityAndRetained, liabAndEquity);
-    }
+    public static BalanceSheet BalanceSheet(this FirmLedger ledger) =>
+        FirmLedgerBalanceSheetWork.Build(ledger);
 
     /// <summary>Flip credit-normal storage (&lt; 0) to positive presentation; leave non-negative as-is.</summary>
     internal static Money PresentCredit(Money storage) =>

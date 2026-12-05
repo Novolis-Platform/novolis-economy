@@ -103,40 +103,6 @@ public static class LoanEngine
     SimulationHour hour,
     bool lenderIsHousehold = false,
     Action<FirmId, Money>? creditHouseholdBudget = null)
-    where TLedger : ILoanLedger<SimulationDate>
-  {
-    if (loan.Status is not LoanStatus.Active and not LoanStatus.Defaulted
-        || amount.Amount <= 0m
-        || !ledgers.TryGetValue(loan.LenderFirmId, out var lender)
-        || !ledgers.TryGetValue(loan.BorrowerFirmId, out var borrower))
-    {
-      return Money.Zero;
-    }
-
-    var pay = Math.Min(amount.Amount, Math.Min(borrower.Cash.Amount, loan.PrincipalRemaining.Amount));
-    if (pay <= 0m)
-    {
-      return Money.Zero;
-    }
-
-    var money = Money.From(pay);
-    if (lenderIsHousehold)
-    {
-      lender.PostHouseholdLoanRepayment(borrower, money, hour.Date);
-      creditHouseholdBudget?.Invoke(loan.LenderFirmId, money);
-    }
-    else
-    {
-      lender.PostLoanRepayment(borrower, money, hour.Date);
-    }
-
-    loan.PrincipalRemaining = Money.From(loan.PrincipalRemaining.Amount - pay);
-    if (loan.PrincipalRemaining.Amount <= 0.0000001m)
-    {
-      loan.PrincipalRemaining = Money.Zero;
-      loan.Status = LoanStatus.Closed;
-    }
-
-    return money;
-  }
+    where TLedger : ILoanLedger<SimulationDate> =>
+    LoanEngineRepay.TryRepay(loan, ledgers, amount, hour, lenderIsHousehold, creditHouseholdBudget);
 }

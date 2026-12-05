@@ -9,8 +9,8 @@ internal static class AllocateLaborRegionPools
   {
     var remaining = BuildCohortPools(world);
     var demandByArea = BuildManufacturingDemandByArea(world);
-    var firmAvailable = AllocatePoolToFirms(remaining, demandByArea);
-    ApplyFirmLaborFromPools(world, firmAvailable);
+    var firmAvailable = AllocateLaborRegionPoolSplit.AllocatePoolToFirms(remaining, demandByArea);
+    AllocateLaborRegionFirmHours.Apply(world, firmAvailable);
   }
 
   private static Dictionary<GeographicAreaId, decimal> BuildCohortPools(EconomyWorld world)
@@ -62,55 +62,4 @@ internal static class AllocateLaborRegionPools
     return demandByArea;
   }
 
-  private static Dictionary<FirmId, decimal> AllocatePoolToFirms(
-    Dictionary<GeographicAreaId, decimal> remaining,
-    Dictionary<GeographicAreaId, List<(FirmId Firm, decimal Hours)>> demandByArea)
-  {
-    var firmAvailable = new Dictionary<FirmId, decimal>();
-    foreach (var area in demandByArea.Keys.OrderBy(a => a.Value))
-    {
-      var poolLeft = remaining.GetValueOrDefault(area);
-      foreach (var (firm, hours) in demandByArea[area].OrderBy(x => x.Firm.Value))
-      {
-        var take = Math.Min(hours, poolLeft);
-        if (take <= 0m)
-          continue;
-
-        firmAvailable[firm] = firmAvailable.GetValueOrDefault(firm) + take;
-        poolLeft -= take;
-      }
-
-      remaining[area] = poolLeft;
-    }
-
-    return firmAvailable;
-  }
-
-  private static void ApplyFirmLaborFromPools(
-    EconomyWorld world,
-    Dictionary<FirmId, decimal> firmAvailable)
-  {
-    foreach (var firmId in world.Firms.Keys.OrderBy(f => f.Value))
-    {
-      if (world.IsHousehold(firmId))
-      {
-        world.AvailableLaborHours[firmId] = 0m;
-        continue;
-      }
-
-      if (firmAvailable.TryGetValue(firmId, out var fromPool))
-      {
-        world.AvailableLaborHours[firmId] = fromPool;
-        continue;
-      }
-
-      var facilities = world.Facilities.Values.Where(f => f.FirmId.Equals(firmId)).ToList();
-      var hasRegionMfg = facilities.Any(f =>
-        f.Area is { } a
-        && world.Regions.ContainsKey(a)
-        && EconomicRegion.ConsumesProductionSlot(f.Layout));
-      if (hasRegionMfg)
-        world.AvailableLaborHours[firmId] = 0m;
-    }
-  }
 }

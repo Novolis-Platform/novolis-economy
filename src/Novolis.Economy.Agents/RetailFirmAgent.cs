@@ -7,6 +7,8 @@ namespace Novolis.Economy.Agents;
 /// <summary>Posts retail prices, buys stock, manages bunker inventory.</summary>
 public sealed class RetailFirmAgent : IEconomicAgent
 {
+  internal RetailFirmAgentPolicy Policy => _policy;
+
   private readonly RetailFirmAgentPolicy _policy;
 
   /// <summary>Creates the agent.</summary>
@@ -23,69 +25,10 @@ public sealed class RetailFirmAgent : IEconomicAgent
   public string LastDecision { get; private set; } = "retail idle";
 
   /// <inheritdoc />
-  public void Tick(AgentContext context)
-  {
-    HubOrderQuotes.CancelOpen(context, FirmId);
-    var rng = context.Rng;
-    var world = context.World;
+  public void Tick(AgentContext context) => RetailFirmAgentTick.Run(this, context);
 
-    foreach (var site in _policy.RetailSites.Where(s => s.FacilityId is not null))
-    {
-      var loc = site.LocationId;
-      var facility = site.FacilityId!.Value;
-      foreach (var sku in _policy.RetailSkus)
-      {
-        var stock = Qty(context, loc, sku.ProductId);
-        if (sku.PostRetailPrice)
-        {
-          var price = InventoryPressurePricing.Adjust(
-            Money.From(sku.BaseRetailPrice), stock, sku.StockTarget);
-          context.Enqueue(new SetRetailPrice(FirmId, facility, sku.ProductId, price));
-        }
+  internal void SetLastDecision(string value) => LastDecision = value;
 
-        if (stock < sku.StockTarget)
-        {
-          var need = sku.StockTarget - stock + 5m;
-          var px = sku.DeliveredLimitPrice * (1m + ((decimal)rng.NextDouble() * _policy.PriceJitter - _policy.PriceJitter * 0.5m));
-          context.Enqueue(new PostHubOrder(
-            FirmId, loc, sku.ProductId, HubOrderSide.Buy,
-            Quantity.From(need), Money.From(Math.Round(px, 2))));
-          LastDecision = $"bid ×{need:0} @ {site.Name}";
-        }
-      }
-    }
-
-    if (_policy.Bunker is { } bunker)
-    {
-      foreach (var site in _policy.BunkerSites)
-      {
-        var loc = site.LocationId;
-        var fuel = Qty(context, loc, bunker.ProductId);
-        if (fuel < bunker.MinStock)
-        {
-          var need = bunker.MinStock - fuel + 4m;
-          context.Enqueue(new PostHubOrder(
-            FirmId, loc, bunker.ProductId, HubOrderSide.Buy,
-            Quantity.From(need), Money.From(bunker.BuyLimitPrice)));
-          if (bunker.AllowProcurement && world.Ledgers[FirmId].Cash.Amount > bunker.BuyLimitPrice * 10m)
-          {
-            context.Enqueue(new PlaceProcurementOrder(
-              FirmId, loc, bunker.ProductId, Quantity.From(Math.Max(8m, need)),
-              Money.From(bunker.BuyLimitPrice)));
-            LastDecision = $"import bunker @ {site.Name}";
-          }
-        }
-        else if (fuel > bunker.MinStock + 6m)
-        {
-          var q = Math.Min(12m, fuel - bunker.MinStock);
-          context.Enqueue(new PostHubOrder(
-            FirmId, loc, bunker.ProductId, HubOrderSide.Sell,
-            Quantity.From(q), Money.From(bunker.SellPrice)));
-        }
-      }
-    }
-  }
-
-  private decimal Qty(AgentContext context, InventoryLocationId loc, ProductId p) =>
+  internal decimal Qty(AgentContext context, InventoryLocationId loc, ProductId p) =>
     context.World.Inventory.GetQuantity(new InventoryKey(FirmId, loc, p)).Value;
 }

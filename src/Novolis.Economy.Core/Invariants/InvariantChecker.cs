@@ -11,7 +11,7 @@ public static class InvariantChecker
     {
         var list = new List<InvariantViolation>();
         CheckEntities(state, list);
-        CheckHoldings(state, list);
+        InvariantCheckerHoldings.Check(state, list);
         CheckShares(state, list);
         CheckLoans(state, list);
         CheckCapacity(state, list);
@@ -40,57 +40,6 @@ public static class InvariantChecker
         }
     }
 
-    private static void CheckHoldings(EconomyState state, List<InvariantViolation> list)
-    {
-        foreach (var holding in state.Holdings.Values)
-        {
-            if (holding.Quantity < -1e-9m)
-            {
-                list.Add(
-                    new(
-                        "HOLD_NEG",
-                        $"Holding {holding.Owner}/{holding.RegionId}/{holding.ResourceId} negative."));
-            }
-        }
-
-        foreach (var position in PositionLedger.Snapshot(state).Values)
-        {
-            if (position.Quantity < -1e-9m)
-                list.Add(new("POSITION_NEG", $"Position {position.Owner}/{position.Region}/{position.Asset} negative."));
-
-            var owner = EconomicIdentity.ToLegalEntityId(position.Owner);
-            if (!state.Entities.ContainsKey(owner))
-                list.Add(new("POSITION_OWNER", $"Position owner {position.Owner} missing."));
-
-            if (position.Region is { } region && !state.Regions.ContainsKey(region))
-                list.Add(new("POSITION_REGION", $"Position region {region} missing."));
-        }
-
-        var resourcePositions = PositionLedger.ResourceView(state)
-            .GroupBy(holding => HoldingLedger.Key(
-                holding.Owner,
-                holding.RegionId,
-                holding.ResourceId))
-            .ToDictionary(group => group.Key, group => group.Sum(holding => holding.Quantity));
-        foreach (var (key, holding) in state.Holdings)
-        {
-            var positionQuantity = resourcePositions.GetValueOrDefault(key);
-            if (Math.Abs(positionQuantity - holding.Quantity) > 1e-9m)
-            {
-                list.Add(new(
-                    "POSITION_MIRROR",
-                    $"Resource position {key} quantity {positionQuantity} ≠ compatibility holding {holding.Quantity}."));
-            }
-        }
-
-        foreach (var t in state.Transfers)
-        {
-            if (t.Quantity < -1e-9m)
-                list.Add(new("XFER_NEG", $"Transfer quantity negative for {t.Owner}."));
-            if (!state.Entities.ContainsKey(t.Owner))
-                list.Add(new("XFER_OWNER", $"Transfer owner {t.Owner} missing."));
-        }
-    }
 
     private static void CheckShares(EconomyState state, List<InvariantViolation> list)
     {

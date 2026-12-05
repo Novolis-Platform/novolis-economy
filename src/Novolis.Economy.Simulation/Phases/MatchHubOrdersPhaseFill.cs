@@ -1,7 +1,5 @@
 using Novolis.Economy;
-using Novolis.Economy.Accounting;
 using Novolis.Economy.Markets;
-using Novolis.Economy.Production;
 
 namespace Novolis.Economy.Simulation.Phases;
 
@@ -52,65 +50,25 @@ internal static class MatchHubOrdersPhaseFill
     var fillQty = Math.Min(buy.Remaining.Value, sell.Remaining.Value);
     var unitPrice = sell.LimitPrice;
     var spend = Money.From(fillQty * unitPrice.Amount);
-    if (!world.Ledgers.TryGetValue(buy.FirmId, out var buyerLedger)
-        || !world.Ledgers.TryGetValue(sell.FirmId, out var sellerLedger)
-        || buyerLedger.Cash.Amount + 0.0000001m < spend.Amount)
+    if (!MatchHubOrdersPhaseFillLedgers.TryGet(world, buy, sell, spend, out var ledgers))
     {
       bi++;
       return true;
     }
 
-    var sellerKey = new InventoryKey(sell.FirmId, sell.LocationId, sell.ProductId);
-    if (!CoreInventoryBridge.TryTake(
-          world,
-          sellerKey,
-          Quantity.From(fillQty),
-          out var taken,
-          out var cogs))
+    if (!MatchHubOrdersPhaseFillStock.TryTakeSellerLots(world, sell, fillQty, out var taken, out var cogs))
     {
       si++;
       return true;
     }
 
-    PostFill(world, context, hour, buy, sell, fillQty, unitPrice, spend, buyerLedger, sellerLedger, taken, cogs, ref bi, ref si);
+    MatchHubOrdersPhaseFillApplyInventory.TransferAndPostCash(
+      world, buy, unitPrice, spend, ledgers.Buyer, ledgers.Seller, taken, cogs, hour.Date);
+    MatchHubOrdersPhaseFillReduceBuy.Apply(buy, fillQty);
+    MatchHubOrdersPhaseFillReduceSell.Apply(sell, fillQty);
+    MatchHubOrdersPhaseFillLedger.RecordFill(
+      world, context, hour, buy, sell, fillQty, unitPrice, spend);
+    MatchHubOrdersPhaseFillLedger.AdvanceIndices(buy, sell, ref bi, ref si);
     return true;
-  }
-
-  private static void PostFill(
-    EconomyWorld world,
-    SimulationContext context,
-    SimulationHour hour,
-    HubOrder buy,
-    HubOrder sell,
-    decimal fillQty,
-    Money unitPrice,
-    Money spend,
-    FirmLedger buyerLedger,
-    FirmLedger sellerLedger,
-    List<ProductBatch> taken,
-    Money cogs,
-    ref int bi,
-    ref int si)
-  {
-    var buyerKey = new InventoryKey(buy.FirmId, buy.LocationId, buy.ProductId);
-    foreach (var lot in taken)
-      CoreInventoryBridge.Add(world, buyerKey, lot with { UnitCost = unitPrice });
-
-    LedgerEngine.PostCashSale(sellerLedger, spend, cogs, hour.Date);
-    LedgerEngine.PostCashPurchase(buyerLedger, spend, hour.Date);
-
-    buy.Remaining = Quantity.From(buy.Remaining.Value - fillQty);
-    sell.Remaining = Quantity.From(sell.Remaining.Value - fillQty);
-
-    context.State.AppendEvent(new HubOrderFilled(
-      hour, buy.Id, sell.Id, buy.FirmId, sell.FirmId,
-      buy.LocationId, buy.ProductId, Quantity.From(fillQty), unitPrice));
-    context.State.AppendEvent(new GoodsSoldInterFirm(
-      hour, sell.FirmId, buy.FirmId, buy.LocationId, buy.ProductId,
-      Quantity.From(fillQty), unitPrice, spend));
-    world.MarketBook.RecordTrade(buy.ProductId, Quantity.From(fillQty), unitPrice, hour);
-
-    if (buy.IsFilled) bi++;
-    if (sell.IsFilled) si++;
   }
 }

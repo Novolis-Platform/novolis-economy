@@ -131,108 +131,8 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
                 context.Tick,
                 $"Expected tick {state.Tick + 1}.");
         }
-        if (context.Commands.Any(command =>
-                command is PurchaseFoodCommand purchase && purchase.Quantity < 0m ||
-                command is DrawWorkingCapitalCommand draw && draw.Amount < 0m))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(context),
-                "Model commands cannot request negative quantities or balances.");
-        }
-
-        var authority = state.Authority with
-        {
-            SimulationSeed = context.Seed
-        };
-        var journalStart = authority.Journal.Count;
-        var importedFuel = 0m;
-        var exportedFood = 0m;
-        var producedFood = 0m;
-        var soldFood = 0m;
-
-        foreach (var activity in authority.Activities.Values
-                     .OrderBy(activity => activity.Id.Value))
-        {
-            var runs = ProductionCalculator.ActualRuns(authority, activity);
-            if (runs <= 0m)
-                continue;
-
-            authority = ProductionCalculator.ApplyRuns(authority, activity, runs);
-            var output = activity.Recipe.Outputs
-                .Where(output => output.ResourceId.Equals(FoodResource))
-                .Sum(output => output.Quantity * runs);
-            producedFood += output;
-            authority = authority with
-            {
-                Flows = authority.Flows.RecordProductionQuantity(
-                    FoodAsset,
-                    output)
-            };
-        }
-
-        if (Specification.Closure != MonetaryClosure.Closed)
-        {
-            authority = ApplyCreditCommands(authority, context);
-            (authority, importedFuel) = ImportFuel(authority);
-            (authority, exportedFood) = ExportFood(authority);
-        }
-        else
-        {
-            authority = ApplyCreditCommands(authority, context);
-        }
-
-        var requestedFood = RequestedFood(state, context);
-        var foodPrice = FoodPrice(authority, requestedFood);
-        (authority, soldFood) = SellFood(authority, requestedFood, foodPrice);
-        var unmetFoodDemand = Math.Max(0m, requestedFood - soldFood);
-
-        if (context.IsPeriodBoundary)
-        {
-            authority = AccruePeriodInterest(authority);
-            authority = authority with { Period = checked(authority.Period + 1) };
-        }
-
-        var nextState = state with
-        {
-            Tick = context.Tick,
-            Authority = authority,
-            ImportedFuel = state.ImportedFuel + importedFuel,
-            ExportedFood = state.ExportedFood + exportedFood,
-            ProducedFood = state.ProducedFood + producedFood,
-            SoldFood = state.SoldFood + soldFood,
-            UnmetFoodDemand = state.UnmetFoodDemand + unmetFoodDemand
-        };
-
-        var receipts = CreateReceipts(
-            authority,
-            journalStart,
-            context.Tick);
-        return new EconomicTickResult(
-            nextState,
-            receipts,
-            [
-                new("food-produced", producedFood, "units"),
-                new("food-sold", soldFood, "units"),
-                new("food-unmet-demand", unmetFoodDemand, "units"),
-                new("fuel-imported", importedFuel, "units"),
-                new("food-exported", exportedFood, "units"),
-                new(
-                    "food-market-clearing-rate",
-                    requestedFood <= 0m ? 1m : soldFood / requestedFood,
-                    "ratio",
-                    "Quantity sold divided by quantity requested."),
-                new(
-                    "food-price",
-                    foodPrice,
-                    "unit-of-account/unit",
-                    "Transaction price used for household food purchases."),
-                new(
-                    "producer-debt",
-                    ClaimLedger.Snapshot(authority).Values
-                        .Where(claim => claim.Debtor == EconomicIdentity.For(ProducerEntity))
-                        .Sum(claim => claim.Principal.Quantity),
-                    "unit-of-account")
-            ]);
+        SmallOpenRegionalTradeModelAdvance.ValidateCommands(context);
+        return SmallOpenRegionalTradeModelAdvance.Run(this, state, context);
     }
 
     /// <inheritdoc />
@@ -246,7 +146,7 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
                     nameof(state)),
             context);
 
-    private (EconomyState State, decimal Quantity) ImportFuel(
+    internal (EconomyState State, decimal Quantity) ImportFuel(
         EconomyState state)
     {
         var producer = ProducerEntity;
@@ -296,7 +196,7 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
         return (state, quantity);
     }
 
-    private EconomyState ApplyCreditCommands(
+    internal EconomyState ApplyCreditCommands(
         EconomyState state,
         EconomicTickContext context)
     {
@@ -368,66 +268,10 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
         return state with { CreditFacilities = facilities };
     }
 
-    private EconomyState AccruePeriodInterest(EconomyState state)
-    {
-        var claims = ClaimLedger.Snapshot(state).Values
-            .Where(claim =>
-                claim.Debtor == EconomicIdentity.For(ProducerEntity) &&
-                claim.Status is LoanStatus.Performing or LoanStatus.Delinquent &&
-                claim.InterestRatePerPeriod > 0m)
-            .OrderBy(claim => claim.Id.Value)
-            .ToList();
-        foreach (var claim in claims)
-        {
-            var interestBase =
-                Specification.InterestConvention ==
-                    InterestConvention.SimplePerPeriod
-                    ? (claim.OriginalPrincipal?.Quantity ??
-                       claim.Principal.Quantity)
-                    : claim.Principal.Quantity;
-            var interest = interestBase * claim.InterestRatePerPeriod;
-            if (interest <= 0m)
-                continue;
+    internal EconomyState AccruePeriodInterest(EconomyState state) =>
+        SmallOpenRegionalTradeModelAccruePeriodInterest.Apply(this, state);
 
-            var nextRemainingPeriods = Math.Max(0, claim.RemainingPeriods - 1);
-            var nextStatus = claim.Status;
-            var nextPrincipal = claim.Principal.Quantity + interest;
-            if (nextRemainingPeriods == 0)
-            {
-                switch (Specification.DefaultResolution)
-                {
-                    case DefaultResolution.MarkDefaultAtMaturity:
-                        nextStatus = LoanStatus.Defaulted;
-                        break;
-                    case DefaultResolution.WriteOffAtMaturity:
-                        nextStatus = LoanStatus.Defaulted;
-                        nextPrincipal = 0m;
-                        break;
-                }
-            }
-
-            state = ApplyTransaction(
-                state,
-                "working-capital-interest-accrual",
-                [
-                    new CreateClaim(claim with
-                    {
-                        Principal = new AssetAmount(
-                            claim.Principal.Asset,
-                            nextPrincipal),
-                        AccruedInterest = claim.AccruedInterest + interest,
-                        OriginalPrincipal = claim.OriginalPrincipal ??
-                            claim.Principal,
-                        RemainingPeriods = nextRemainingPeriods,
-                        Status = nextStatus
-                    })
-                ]);
-        }
-
-        return state;
-    }
-
-    private (EconomyState State, decimal Quantity) ExportFood(
+    internal (EconomyState State, decimal Quantity) ExportFood(
         EconomyState state)
     {
         var producer = ProducerEntity;
@@ -477,7 +321,7 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
         return (state, quantity);
     }
 
-    private decimal RequestedFood(
+    internal decimal RequestedFood(
         SmallOpenRegionalTradeState state,
         EconomicTickContext context)
     {
@@ -507,7 +351,7 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
                 .Sum(command => command.Quantity);
     }
 
-    private decimal FoodPrice(EconomyState state, decimal requested)
+    internal decimal FoodPrice(EconomyState state, decimal requested)
     {
         if (Specification.MarketMechanism ==
             FoodMarketMechanism.PostedPriceRationing)
@@ -534,7 +378,7 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
             Specification.MaximumFoodPrice);
     }
 
-    private (EconomyState State, decimal Quantity) SellFood(
+    internal (EconomyState State, decimal Quantity) SellFood(
         EconomyState state,
         decimal requested,
         decimal price)
@@ -593,7 +437,7 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
         return (state, quantity);
     }
 
-    private static EconomyState ApplyTransaction(
+    internal static EconomyState ApplyTransaction(
         EconomyState state,
         string reason,
         IReadOnlyList<EconomicEffect> effects)
@@ -603,7 +447,7 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
             EconomicTransaction.Create(state, effects, reason, "model-tick"));
     }
 
-    private static IReadOnlyList<EconomicTransitionReceipt> CreateReceipts(
+    internal IReadOnlyList<EconomicTransitionReceipt> CreateAdvanceReceipts(
         EconomyState state,
         int journalStart,
         long tick)
@@ -914,7 +758,7 @@ public sealed class SmallOpenRegionalTradeModel : IEconomicModel
     private static EconomicAssetId FoodAsset => EconomicAssetId.From(FoodGuid);
     private static EconomicAssetId FuelAsset => EconomicAssetId.From(FuelGuid);
     private static LegalEntityId HouseholdEntity => LegalEntityId.From(HouseholdGuid);
-    private static LegalEntityId ProducerEntity => LegalEntityId.From(ProducerGuid);
+    internal static LegalEntityId ProducerEntity => LegalEntityId.From(ProducerGuid);
     private static LegalEntityId ExternalEntity => LegalEntityId.From(ExternalGuid);
     private static LegalEntityId BankEntity => LegalEntityId.From(BankGuid);
     private static CohortId HouseholdCohortId => CohortId.From(HouseholdGuid);

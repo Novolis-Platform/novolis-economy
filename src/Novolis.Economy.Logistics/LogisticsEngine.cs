@@ -31,7 +31,7 @@ public static class LogisticsEngine
 
     unitCost = Money.From(totalCost.Amount / quantity.Value);
     return new ActiveShipment(
-      ShipmentId.From(CreateShipmentGuid(firmId, now, productId, quantity)),
+      ShipmentId.From(LogisticsEngineShipmentIds.Create(firmId, now, productId, quantity)),
       firmId,
       route.Id,
       productId,
@@ -58,100 +58,21 @@ public static class LogisticsEngine
     IReadOnlyDictionary<TransportCorridorId, TransportCorridor> corridors,
     out Money unitCost,
     out string? failReason,
-    TransitProfile profile = TransitProfile.StandardCommercial)
-  {
-    unitCost = Money.Zero;
-    failReason = null;
-
-    if (itinerary.LegCount == 0)
-    {
-      failReason = "empty-itinerary";
-      return null;
-    }
-
-    if (quantity.Value > vehicle.CargoCapacity.Value)
-    {
-      failReason = "cargo-exceeds-vehicle";
-      return null;
-    }
-
-    var firstCorridor = corridors[itinerary.CorridorIds[0]];
-    if (quantity.Value > firstCorridor.MaxCargo.Value)
-    {
-      failReason = "cargo-exceeds-corridor";
-      return null;
-    }
-
-    var cargoKey = new InventoryKey(firmId, originHub.LocationId, productId);
-    Money totalCost = Money.Zero;
-    if (quantity.Value > 0m)
-    {
-      if (!inventory.TryTake(cargoKey, quantity, out _, out totalCost))
-      {
-        failReason = "cargo-unavailable";
-        return null;
-      }
-
-      unitCost = Money.From(totalCost.Amount / quantity.Value);
-    }
-
-    var shipment = new ActiveShipment(
-      ShipmentId.From(CreateShipmentGuid(firmId, now, productId, quantity)),
+    TransitProfile profile = TransitProfile.StandardCommercial) =>
+    LogisticsEngineTryDepartItinerary.Try(
+      inventory,
       firmId,
-      productId,
-      quantity,
-      unitCost,
-      now,
+      originHub,
       itinerary,
       vehicle,
-      originHub.Id,
-      fuelProductId)
-    {
-      Phase = ShipmentPhase.Loading,
-      SegmentHoursRemaining = Math.Max(0, originHub.DwellHours),
-      PlannedLegBurn = Quantity.Zero,
-      LegHoursTotal = 0,
-      TransitProfile = profile,
-    };
-
-    if (fuelProductId is { } fuelId)
-    {
-      var needed = ItineraryPlanner.FuelBurnForLeg(firstCorridor, vehicle, profile);
-      if (!TryBunker(inventory, firmId, originHub, fuelId, needed, vehicle, shipment, out _))
-      {
-        if (quantity.Value > 0m)
-        {
-          inventory.Add(
-            cargoKey,
-            new ProductBatch(
-              productId,
-              quantity,
-              new ProductQuality(100m),
-              unitCost,
-              now.Date,
-              BrandId: null));
-        }
-
-        failReason = "fuel-unavailable";
-        return null;
-      }
-
-      // Fill remaining tank capacity when origin stock allows — fewer mid-hub bunkers.
-      var room = Quantity.From(Math.Max(0m, vehicle.FuelTankCapacity.Value - shipment.OnboardFuel.Value));
-      if (room.Value > 0m)
-      {
-        TryBunker(inventory, firmId, originHub, fuelId, room, vehicle, shipment, out _);
-      }
-    }
-
-    if (shipment.SegmentHoursRemaining == 0)
-    {
-      Money tolls = Money.Zero;
-      BeginLegOrWait(shipment, corridors, hubs: null, berthUsage: null, canPayToll: null, ref tolls);
-    }
-
-    return shipment;
-  }
+      productId,
+      quantity,
+      fuelProductId,
+      now,
+      corridors,
+      out unitCost,
+      out failReason,
+      profile);
 
   /// <summary>Ticks all shipments one hour.</summary>
   public static LogisticsTickResult AdvanceHour(
@@ -236,7 +157,7 @@ public static class LogisticsEngine
     var deficit = Quantity.From(Math.Max(0m, burn.Value - shipment.OnboardFuel.Value));
     if (deficit.Value > 0m)
     {
-      if (!TryBunker(
+      if (!LogisticsEngineBunker.TryBunker(
             inventory,
             shipment.FirmId,
             hubs[shipment.CurrentHubId],
@@ -255,7 +176,7 @@ public static class LogisticsEngine
     // Opportunistic top-up so later legs need fewer mid-hub bunkers.
     var room = Quantity.From(Math.Max(0m, shipment.Vehicle.FuelTankCapacity.Value - shipment.OnboardFuel.Value));
     if (room.Value > 0m
-        && TryBunker(
+        && LogisticsEngineBunker.TryBunker(
           inventory,
           shipment.FirmId,
           hubs[shipment.CurrentHubId],
@@ -326,51 +247,8 @@ public static class LogisticsEngine
     ActiveShipment shipment,
     InventoryStore inventory,
     IReadOnlyDictionary<TransportHubId, TransportHub> hubs,
-    List<ActiveShipment> delivered)
-  {
-    if (shipment.Quantity.Value <= 0m)
-    {
-      // Empty reposition — arrive with no cargo to unload.
-      shipment.Status = ShipmentStatus.Delivered;
-      shipment.Phase = ShipmentPhase.Delivered;
-      delivered.Add(shipment);
-      return;
-    }
-
-    var hub = hubs[shipment.CurrentHubId];
-    var key = new InventoryKey(shipment.FirmId, hub.LocationId, shipment.ProductId);
-    // Hard store-limit: wait in unload rather than destroy cargo.
-    if (inventory.Limits.TryGetHard(hub.LocationId, shipment.ProductId, out _))
-    {
-      var room = inventory.Limits.Room(inventory, hub.LocationId, shipment.ProductId);
-      if (room + 0.0000001m < shipment.Quantity.Value)
-      {
-        shipment.Phase = ShipmentPhase.Unloading;
-        shipment.SegmentHoursRemaining = Math.Max(1, hub.DwellHours);
-        return;
-      }
-    }
-
-    var accepted = inventory.Add(
-      key,
-      new ProductBatch(
-        shipment.ProductId,
-        shipment.Quantity,
-        new ProductQuality(100m),
-        shipment.UnitCost,
-        shipment.DepartedAt.Date,
-        BrandId: null));
-    if (accepted.Value + 0.0000001m < shipment.Quantity.Value)
-    {
-      shipment.Phase = ShipmentPhase.Unloading;
-      shipment.SegmentHoursRemaining = Math.Max(1, hub.DwellHours);
-      return;
-    }
-
-    shipment.Status = ShipmentStatus.Delivered;
-    shipment.Phase = ShipmentPhase.Delivered;
-    delivered.Add(shipment);
-  }
+    List<ActiveShipment> delivered) =>
+    LogisticsEngineCompleteDelivery.Complete(shipment, inventory, hubs, delivered);
 
   internal static void BeginLegOrWait(
     ActiveShipment shipment,
@@ -395,36 +273,8 @@ public static class LogisticsEngine
     IReadOnlyDictionary<TransportCorridorId, TransportCorridor> corridors,
     Func<FirmId, Money, bool>? tryPayToll,
     ref Money tollsPaid,
-    List<(ActiveShipment Shipment, TransportCorridorId CorridorId)>? legStarts)
-  {
-    var corridorId = shipment.Itinerary.CorridorIds[shipment.LegIndex];
-    var corridor = corridors[corridorId];
-    var burn = ItineraryPlanner.FuelBurnForLeg(corridor, shipment.Vehicle!, shipment.TransitProfile);
-    if (shipment.FuelProductId is not null && shipment.OnboardFuel.Value + 0.0000001m < burn.Value)
-    {
-      shipment.Phase = ShipmentPhase.Loading;
-      shipment.SegmentHoursRemaining = 1;
-      return;
-    }
-
-    if (corridor.Toll.Amount > 0m)
-    {
-      if (tryPayToll is null || !tryPayToll(shipment.FirmId, corridor.Toll))
-      {
-        shipment.Phase = ShipmentPhase.Loading;
-        shipment.SegmentHoursRemaining = 1;
-        return;
-      }
-
-      tollsPaid = Money.From(tollsPaid.Amount + corridor.Toll.Amount);
-    }
-
-    shipment.Phase = ShipmentPhase.Underway;
-    shipment.LegHoursTotal = TransitProfiles.EffectiveHours(corridor, shipment.TransitProfile);
-    shipment.SegmentHoursRemaining = shipment.LegHoursTotal;
-    shipment.PlannedLegBurn = burn;
-    legStarts?.Add((shipment, corridorId));
-  }
+    List<(ActiveShipment Shipment, TransportCorridorId CorridorId)>? legStarts) =>
+    LogisticsEngineBeginLeg.Begin(shipment, corridors, tryPayToll, ref tollsPaid, legStarts);
 
   internal static bool TryClaimBerth(
     TransportHubId hubId,
@@ -446,49 +296,4 @@ public static class LogisticsEngine
     return true;
   }
 
-  private static bool TryBunker(
-    InventoryStore inventory,
-    FirmId firmId,
-    TransportHub hub,
-    ProductId fuelProductId,
-    Quantity needed,
-    VehicleClass vehicle,
-    ActiveShipment shipment,
-    out Quantity bunkered)
-  {
-    bunkered = Quantity.Zero;
-    if (needed.Value <= 0m)
-    {
-      return true;
-    }
-
-    var room = Quantity.From(Math.Max(0m, vehicle.FuelTankCapacity.Value - shipment.OnboardFuel.Value));
-    var buy = Quantity.From(Math.Min(needed.Value, room.Value));
-    if (buy.Value <= 0m)
-    {
-      return shipment.OnboardFuel.Value + 0.0000001m >= needed.Value;
-    }
-
-    var key = new InventoryKey(firmId, hub.LocationId, fuelProductId);
-    if (!inventory.TryTake(key, buy, out _, out _))
-    {
-      return false;
-    }
-
-    shipment.OnboardFuel = Quantity.From(shipment.OnboardFuel.Value + buy.Value);
-    bunkered = buy;
-    return shipment.OnboardFuel.Value + 0.0000001m >= needed.Value;
-  }
-
-  private static Guid CreateShipmentGuid(FirmId firmId, SimulationHour now, ProductId productId, Quantity qty)
-  {
-    var bytes = firmId.Value.ToByteArray();
-    var hour = BitConverter.GetBytes(now.HourIndex);
-    Buffer.BlockCopy(hour, 0, bytes, 8, 4);
-    bytes[12] = (byte)StableIdentityHash.Guid(productId.Value);
-    bytes[13] = (byte)qty.Value;
-    bytes[14] = 0x51;
-    bytes[15] = 0x1F;
-    return new Guid(bytes);
-  }
 }

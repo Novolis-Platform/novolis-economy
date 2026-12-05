@@ -48,39 +48,10 @@ internal static class AcquireInputsPhaseWork
   public static void ProcessExportOrders(
     EconomyWorld world,
     SimulationContext context,
-    SimulationHour hour)
-  {
-    foreach (var order in world.PendingExports.OrderBy(o => o.SellerFirmId.Value).ThenBy(o => o.ProductId.Value))
-    {
-      if (!TryResolveBuyerLedger(world, order.SellerFirmId, out var ledger, out var externalLedger))
-        continue;
+    SimulationHour hour) =>
+    AcquireInputsPhaseExports.ProcessAll(world, context, hour);
 
-      var key = new InventoryKey(order.SellerFirmId, order.Origin, order.ProductId);
-      if (!TryExportQuantity(world, externalLedger, order, key, out var quantity))
-        continue;
-
-      if (!CoreInventoryBridge.TryTake(world, key, quantity, out _, out var cogs))
-        continue;
-
-      var revenue = Money.From(order.MinUnitPrice.Amount * quantity.Value);
-      LedgerEngine.PostCashSale(ledger, revenue, cogs, hour.Date);
-      if (world.MonetaryClosure == MonetaryClosure.ExternalSector && externalLedger is not null)
-        LedgerEngine.PostCashPurchase(externalLedger, revenue, hour.Date);
-      world.ExternalTrade.ExportsReceived += revenue;
-      world.ExternalTrade.ExportsByProduct[order.ProductId] =
-        Quantity.From(
-          world.ExternalTrade.ExportsByProduct.GetValueOrDefault(order.ProductId).Value +
-          quantity.Value);
-      context.State.AppendEvent(new ExportFilled(
-        hour, order.SellerFirmId, order.ProductId, quantity, order.MinUnitPrice, revenue));
-      context.State.AppendEvent(new InventoryTransferred(
-        hour, order.SellerFirmId, order.ProductId, quantity, "exogenous-export"));
-    }
-
-    world.PendingExports.Clear();
-  }
-
-  private static bool TryResolveBuyerLedger(
+  internal static bool TryResolveBuyerLedger(
     EconomyWorld world,
     FirmId firmId,
     out FirmLedger ledger,
@@ -160,7 +131,7 @@ internal static class AcquireInputsPhaseWork
         accepted.Value);
   }
 
-  private static bool TryExportQuantity(
+  internal static bool TryExportQuantity(
     EconomyWorld world,
     FirmLedger? externalLedger,
     PlaceExportOrder order,

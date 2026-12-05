@@ -41,20 +41,12 @@ internal static class AllocateLaborPhaseWork
       if (world.IsHousehold(firmId))
         continue;
 
-      var planned = world.ProductionPlans
-        .Where(p => p.Key.Firm == firmId)
-        .Sum(p => p.Value.Value * world.Policy.LaborHoursPerOutputUnit);
-      var crew = crewDemand.GetValueOrDefault(firmId);
-      var crewAllocated = Math.Min(crew, available);
-      var manufacturingCap = Math.Max(0m, available - crewAllocated);
-      var allocated = Math.Min(manufacturingCap, planned);
-      world.AllocatedLaborHours[firmId] = allocated;
-      var wage = Money.From((allocated + crewAllocated) * world.Policy.WageRatePerHour.Amount);
-      if (wage.Amount <= 0m || !world.Ledgers.TryGetValue(firmId, out var ledger))
-        continue;
-
-      LedgerEngine.AccrueWages(ledger, wage, context.State.Clock.Date);
-      world.AccruedWages[firmId] = world.AccruedWages.GetValueOrDefault(firmId) + wage;
+      AllocateLaborPhaseFirmPay.AllocateOneFirm(
+        world,
+        context,
+        firmId,
+        available,
+        crewDemand.GetValueOrDefault(firmId));
     }
   }
 }

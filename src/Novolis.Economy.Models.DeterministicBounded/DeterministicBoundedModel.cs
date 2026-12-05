@@ -83,95 +83,7 @@ public sealed class DeterministicBoundedModel : IEconomicModel
                 $"Expected tick {state.Tick + 1}.");
         }
 
-        var authority = state.Authority with { SimulationSeed = context.Seed };
-        var journalStart = authority.Journal.Count;
-        var activity = authority.Activities.Values.Single();
-        var runs = Math.Min(
-            Specification.ProductionPerTick,
-            ProductionCalculator.ActualRuns(authority, activity));
-        if (runs > 0m)
-        {
-            authority = ProductionCalculator.ApplyRuns(authority, activity, runs);
-            authority = authority with
-            {
-                Flows = authority.Flows.RecordProductionQuantity(
-                    FoodAsset,
-                    runs)
-            };
-        }
-
-        var requested = Specification.HouseholdCount *
-            Specification.DemandPerHouseholdPerTick;
-        var available = HoldingLedger.GetQuantity(
-            authority,
-            Producer,
-            Region,
-            Food);
-        var cash = CashLedger.Balance(authority, Household).Amount;
-        var affordable = cash / Specification.FoodPrice;
-        var sold = Math.Min(requested, Math.Min(available, affordable));
-        if (sold > 0m)
-        {
-            var amount = sold * Specification.FoodPrice;
-            authority = EconomicTransactionEngine.Apply(
-                authority,
-                EconomicTransaction.Create(
-                    authority,
-                    [
-                        new PositionChange(
-                            EconomicIdentity.For(Producer),
-                            FoodAsset,
-                            -sold,
-                            Region),
-                        new PositionChange(
-                            EconomicIdentity.For(Household),
-                            FoodAsset,
-                            sold,
-                            Region),
-                        new PositionChange(
-                            EconomicIdentity.For(Household),
-                            authority.MonetaryAssetId,
-                            -amount,
-                            null),
-                        new PositionChange(
-                            EconomicIdentity.For(Producer),
-                            authority.MonetaryAssetId,
-                            amount,
-                            null)
-                    ],
-                    "bounded-food-purchase",
-                    "model-tick"));
-            authority = authority with
-            {
-                Flows = authority.Flows.RecordConsumedQuantity(FoodAsset, sold)
-            };
-        }
-
-        var unmet = Math.Max(0m, requested - sold);
-        if (context.IsPeriodBoundary)
-            authority = authority with { Period = checked(authority.Period + 1) };
-
-        var next = state with
-        {
-            Tick = context.Tick,
-            Authority = authority,
-            Produced = state.Produced + runs,
-            Sold = state.Sold + sold,
-            UnmetDemand = state.UnmetDemand + unmet
-        };
-
-        return new EconomicTickResult(
-            next,
-            CreateReceipts(authority, journalStart, context.Tick),
-            [
-                new("food-produced", runs, "units"),
-                new("food-sold", sold, "units"),
-                new("food-unmet-demand", unmet, "units"),
-                new(
-                    "food-market-clearing-rate",
-                    requested <= 0m ? 1m : sold / requested,
-                    "ratio")
-            ]);
+        return DeterministicBoundedModelAdvance.Run(this, state, context);
     }
 
     public EconomicTickResult Advance(
@@ -300,45 +212,6 @@ public sealed class DeterministicBoundedModel : IEconomicModel
             Positions = positions,
             Policy = StatePolicy.Neutral
         };
-    }
-
-    private static IReadOnlyList<EconomicTransitionReceipt> CreateReceipts(
-        EconomyState state,
-        int journalStart,
-        long tick)
-    {
-        return state.Journal
-            .Skip(journalStart)
-            .Select(transaction => new EconomicTransitionReceipt(
-                transaction.Id,
-                transaction.Reason ?? "unspecified",
-                transaction.Period ?? state.Period,
-                tick,
-                transaction.Effects
-                    .Select(effect => effect switch
-                    {
-                        PositionChange change => new EconomicEffectRequest(
-                            null,
-                            "position-change",
-                            change.Owner,
-                            change.Asset,
-                            change.Delta,
-                            change.Region),
-                        CreateClaim create => new EconomicEffectRequest(
-                            create.Claim.Creditor,
-                            "claim-created",
-                            create.Claim.Debtor,
-                            create.Claim.Principal.Asset,
-                            create.Claim.Principal.Quantity),
-                        SettleClaim settle => new EconomicEffectRequest(
-                            null,
-                            "claim-settled",
-                            Asset: settle.Amount.Asset,
-                            Quantity: -settle.Amount.Quantity),
-                        _ => new EconomicEffectRequest(null, effect.GetType().Name)
-                    })
-                    .ToList()))
-            .ToList();
     }
 
     private static void SetPosition(

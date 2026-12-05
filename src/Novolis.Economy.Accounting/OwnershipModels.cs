@@ -11,42 +11,8 @@ public static class OwnershipEngine
     FirmId issuer,
     FirmId owner,
     decimal fraction,
-    Func<FirmId, bool> canIssueShares)
-  {
-    if (fraction < 0m || fraction > 1m + 0.0000001m || !canIssueShares(issuer))
-    {
-      return false;
-    }
-
-    var existing = claims.Where(c => c.IssuerFirmId.Equals(issuer)).ToList();
-    var others = existing.Where(c => !c.OwnerFirmId.Equals(owner)).Sum(c => c.Fraction);
-    if (others + fraction > 1m + 0.0000001m)
-    {
-      return false;
-    }
-
-    var mine = existing.FirstOrDefault(c => c.OwnerFirmId.Equals(owner));
-    if (fraction <= 0.0000001m)
-    {
-      if (mine is not null)
-      {
-        claims.Remove(mine);
-      }
-
-      return true;
-    }
-
-    if (mine is null)
-    {
-      claims.Add(new OwnershipClaim(issuer, owner, fraction));
-    }
-    else
-    {
-      mine.Fraction = fraction;
-    }
-
-    return true;
-  }
+    Func<FirmId, bool> canIssueShares) =>
+    OwnershipEngineAssign.TryAssign(claims, issuer, owner, fraction, canIssueShares);
 
   /// <summary>Moves <paramref name="fraction"/> from one owner to another on the same issuer.</summary>
   public static bool TryTransfer(
@@ -55,39 +21,8 @@ public static class OwnershipEngine
     FirmId fromOwner,
     FirmId toOwner,
     decimal fraction,
-    Func<FirmId, bool> canIssueShares)
-  {
-    if (fraction <= 0m || fromOwner.Equals(toOwner) || !canIssueShares(issuer))
-    {
-      return false;
-    }
-
-    var from = claims.FirstOrDefault(c =>
-      c.IssuerFirmId.Equals(issuer) && c.OwnerFirmId.Equals(fromOwner));
-    if (from is null || from.Fraction + 0.0000001m < fraction)
-    {
-      return false;
-    }
-
-    from.Fraction -= fraction;
-    if (from.Fraction <= 0.0000001m)
-    {
-      claims.Remove(from);
-    }
-
-    var to = claims.FirstOrDefault(c =>
-      c.IssuerFirmId.Equals(issuer) && c.OwnerFirmId.Equals(toOwner));
-    if (to is null)
-    {
-      claims.Add(new OwnershipClaim(issuer, toOwner, fraction));
-    }
-    else
-    {
-      to.Fraction += fraction;
-    }
-
-    return true;
-  }
+    Func<FirmId, bool> canIssueShares) =>
+    OwnershipEngineTransfer.TryTransfer(claims, issuer, fromOwner, toOwner, fraction, canIssueShares);
 
   /// <summary>
   /// Moves all claims issued by <paramref name="issuer"/> to <paramref name="newOwner"/> (merge).
@@ -95,36 +30,8 @@ public static class OwnershipEngine
   public static void TransferAllIssuerClaimsTo(
     IList<OwnershipClaim> claims,
     FirmId issuer,
-    FirmId newOwner)
-  {
-    var issued = claims.Where(c => c.IssuerFirmId.Equals(issuer)).ToList();
-    if (issued.Count == 0)
-    {
-      return;
-    }
-
-    var total = issued.Sum(c => c.Fraction);
-    foreach (var c in issued)
-    {
-      claims.Remove(c);
-    }
-
-    if (total <= 0.0000001m)
-    {
-      return;
-    }
-
-    var existing = claims.FirstOrDefault(c =>
-      c.IssuerFirmId.Equals(issuer) && c.OwnerFirmId.Equals(newOwner));
-    if (existing is null)
-    {
-      claims.Add(new OwnershipClaim(issuer, newOwner, total));
-    }
-    else
-    {
-      existing.Fraction = Math.Min(1m, existing.Fraction + total);
-    }
-  }
+    FirmId newOwner) =>
+    OwnershipEngineTransferAll.TransferAllIssuerClaimsTo(claims, issuer, newOwner);
 
   /// <summary>
   /// Pays dividend from issuer cash to owners pro-rata. Conserves liquid.
@@ -138,80 +45,15 @@ public static class OwnershipEngine
     Money total,
     SimulationDate date,
     Func<FirmId, bool>? isHousehold = null,
-    Action<FirmId, Money>? creditHouseholdBudget = null)
-  {
-    var paid = new List<(FirmId, Money)>();
-    if (total.Amount <= 0m
-        || !ledgers.TryGetValue(issuer, out var issuerLedger)
-        || issuerLedger.Cash.Amount <= 0m)
-    {
-      return paid;
-    }
-
-    var owners = claims
-      .Where(c => c.IssuerFirmId.Equals(issuer) && c.Fraction > 0m)
-      .OrderBy(c => c.OwnerFirmId.Value)
-      .ToList();
-    if (owners.Count == 0)
-    {
-      return paid;
-    }
-
-    var pool = Math.Min(total.Amount, issuerLedger.Cash.Amount);
-    var fractionSum = owners.Sum(c => c.Fraction);
-    if (fractionSum <= 0m)
-    {
-      return paid;
-    }
-
-    foreach (var claim in owners)
-    {
-      if (pool <= 0.0000001m)
-      {
-        break;
-      }
-
-      var share = pool * (claim.Fraction / fractionSum);
-      // Recompute remaining pool after rounding by using min remaining cash.
-      share = Math.Min(share, issuerLedger.Cash.Amount);
-      if (share <= 0.0000001m)
-      {
-        continue;
-      }
-
-      var money = Money.From(Math.Round(share, 6, MidpointRounding.AwayFromZero));
-      if (money.Amount <= 0m || issuerLedger.Cash.Amount + 0.0000001m < money.Amount)
-      {
-        continue;
-      }
-
-      var household = isHousehold?.Invoke(claim.OwnerFirmId) == true;
-      if (household)
-      {
-        if (creditHouseholdBudget is null)
-        {
-          continue;
-        }
-
-        issuerLedger.Post(AccountRole.Equity, AccountRole.Cash, money, date, "Dividend paid");
-        creditHouseholdBudget(claim.OwnerFirmId, money);
-      }
-      else
-      {
-        if (!ledgers.TryGetValue(claim.OwnerFirmId, out var ownerLedger))
-        {
-          continue;
-        }
-
-        PostDividend(issuerLedger, ownerLedger, money, date);
-      }
-
-      paid.Add((claim.OwnerFirmId, money));
-      pool -= money.Amount;
-    }
-
-    return paid;
-  }
+    Action<FirmId, Money>? creditHouseholdBudget = null) =>
+    OwnershipEngineDividend.TryDeclareDividend(
+      claims,
+      ledgers,
+      issuer,
+      total,
+      date,
+      isHousehold,
+      creditHouseholdBudget);
 
   /// <summary>Adds an ownership fraction for a buyer when totals stay ≤ 1.</summary>
   public static bool TryAddClaim(
