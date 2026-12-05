@@ -62,65 +62,14 @@ internal static class MatchHubOrdersPhaseWork
   {
     var buy = buys[bi];
     var sell = sells[si];
-    if (buy.FirmId.Equals(sell.FirmId))
+    var prepared = MatchHubOrdersPhaseFill.Prepare(buy, sell, ref bi, ref si);
+    return prepared switch
     {
-      si++;
-      return true;
-    }
-
-    if (buy.LimitPrice.Amount + 0.0000001m < sell.LimitPrice.Amount)
-      return false;
-
-    var fillQty = Math.Min(buy.Remaining.Value, sell.Remaining.Value);
-    if (fillQty <= 0m)
-    {
-      if (buy.Remaining.Value <= 0m) bi++;
-      if (sell.Remaining.Value <= 0m) si++;
-      return true;
-    }
-
-    var unitPrice = sell.LimitPrice;
-    var spend = Money.From(fillQty * unitPrice.Amount);
-    if (!world.Ledgers.TryGetValue(buy.FirmId, out var buyerLedger)
-        || !world.Ledgers.TryGetValue(sell.FirmId, out var sellerLedger)
-        || buyerLedger.Cash.Amount + 0.0000001m < spend.Amount)
-    {
-      bi++;
-      return true;
-    }
-
-    var sellerKey = new InventoryKey(sell.FirmId, sell.LocationId, sell.ProductId);
-    if (!CoreInventoryBridge.TryTake(
-          world,
-          sellerKey,
-          Quantity.From(fillQty),
-          out var taken,
-          out var cogs))
-    {
-      si++;
-      return true;
-    }
-
-    var buyerKey = new InventoryKey(buy.FirmId, buy.LocationId, buy.ProductId);
-    foreach (var lot in taken)
-      CoreInventoryBridge.Add(world, buyerKey, lot with { UnitCost = unitPrice });
-
-    LedgerEngine.PostCashSale(sellerLedger, spend, cogs, hour.Date);
-    LedgerEngine.PostCashPurchase(buyerLedger, spend, hour.Date);
-
-    buy.Remaining = Quantity.From(buy.Remaining.Value - fillQty);
-    sell.Remaining = Quantity.From(sell.Remaining.Value - fillQty);
-
-    context.State.AppendEvent(new HubOrderFilled(
-      hour, buy.Id, sell.Id, buy.FirmId, sell.FirmId,
-      buy.LocationId, buy.ProductId, Quantity.From(fillQty), unitPrice));
-    context.State.AppendEvent(new GoodsSoldInterFirm(
-      hour, sell.FirmId, buy.FirmId, buy.LocationId, buy.ProductId,
-      Quantity.From(fillQty), unitPrice, spend));
-    world.MarketBook.RecordTrade(buy.ProductId, Quantity.From(fillQty), unitPrice, hour);
-
-    if (buy.IsFilled) bi++;
-    if (sell.IsFilled) si++;
-    return true;
+      MatchHubOrdersPhaseFill.PrepareResult.StopMatching => false,
+      MatchHubOrdersPhaseFill.PrepareResult.AdvanceIndices => true,
+      MatchHubOrdersPhaseFill.PrepareResult.ReadyToFill =>
+        MatchHubOrdersPhaseFill.TryFill(world, context, hour, buy, sell, ref bi, ref si),
+      _ => false,
+    };
   }
 }

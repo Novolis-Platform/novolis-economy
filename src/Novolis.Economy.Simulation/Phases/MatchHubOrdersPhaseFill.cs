@@ -87,7 +87,7 @@ internal static class MatchHubOrdersPhaseFill
     Money spend,
     FirmLedger buyerLedger,
     FirmLedger sellerLedger,
-    IReadOnlyList<InventoryLot> taken,
+    List<ProductBatch> taken,
     Money cogs,
     ref int bi,
     ref int si)
