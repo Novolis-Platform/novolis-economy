@@ -54,7 +54,13 @@ internal static class ApplyPolicyStepLogic
       if (total.Amount <= 0m)
         continue;
 
-      if (!TryTransferToCohort(state, stateEntityId, cohort, total, policy, out state))
+      if (!TryTransferToCohort(
+            state,
+            stateEntityId,
+            cohort,
+            total,
+            policy.TransferPerHousehold,
+            out state))
         break;
     }
 
@@ -66,7 +72,7 @@ internal static class ApplyPolicyStepLogic
     LegalEntityId stateEntityId,
     HouseholdCohort cohort,
     Money total,
-    StatePolicy policy,
+    Money transferPerHousehold,
     out BoundedPeriodState next)
   {
     if (cohort.HouseholdEntityId is { } hid && state.Entities.ContainsKey(hid))
