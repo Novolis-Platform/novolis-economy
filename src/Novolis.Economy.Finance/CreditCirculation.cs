@@ -179,102 +179,7 @@ public sealed class CreditCirculation
     var events = _source.Events;
     var clock = _source.Clock;
     for (var i = Math.Max(eventsBeforePulse, _eventCursor); i < events.Count; i++)
-    {
-      switch (events[i])
-      {
-        case HouseholdCreditsIssued e:
-          _wagesDistributed += e.Amount.Amount;
-          break;
-        case ProcurementFilled e:
-          _importSpend += e.UnitPrice.Amount * e.Quantity.Value;
-          break;
-        case ExportFilled e:
-          _exportFills++;
-          _exportQty += e.Quantity.Value;
-          _exportRevenue += e.Revenue.Amount;
-          break;
-        case TransportTollPaid e:
-          _tollsToTreasury += e.Amount.Amount;
-          break;
-        case BatchProduced e:
-          _produced += e.Quantity.Value;
-          break;
-        case GoodsSold e:
-          _retailSold += e.Quantity.Value;
-          break;
-        case GoodsSoldInterFirm e:
-          _b2bFills++;
-          _b2bQty += e.Quantity.Value;
-          break;
-        case TransferGoodsFailed e:
-          if (string.Equals(e.Reason, "cash", StringComparison.OrdinalIgnoreCase))
-          {
-            _b2bFailCash++;
-          }
-          else
-          {
-            _b2bFailStock++;
-          }
-
-          break;
-        case HubOrderFilled e:
-          _bookFills++;
-          _bookFillQty += e.Quantity.Value;
-          break;
-        case ShipmentDeparted:
-          _departed++;
-          break;
-        case ShipmentPlanFailed e:
-          _planFailReasons[e.Reason] = _planFailReasons.GetValueOrDefault(e.Reason) + 1;
-          break;
-        case InterestAccrued e:
-          _interestAccrued += e.Amount.Amount;
-          break;
-        case LoanRepaid e:
-          _interestPaid += e.Amount.Amount;
-          break;
-        case LoanOriginated e:
-          _loansOriginated++;
-          Note(clock, $"loan {e.Principal.Amount:0} {Short(e.LenderFirmId)}→{Short(e.BorrowerFirmId)}");
-          // Hull loans to venture tramp ids (…00c0+)
-          if (e.BorrowerFirmId.Value.ToString("N").Contains("00000000c0", StringComparison.Ordinal))
-          {
-            _trampVentures++;
-            Note(clock, $"VENTURE hull loan {e.Principal.Amount:0}");
-          }
-
-          break;
-        case LoanDefaulted e:
-          _loansDefaulted++;
-          Note(clock, $"DEFAULT {Short(e.BorrowerFirmId)} owe {e.PrincipalRemaining.Amount:0}");
-          break;
-        case DividendPaid e:
-          _dividends++;
-          _dividendCash += e.Amount.Amount;
-          Note(clock, $"dividend {e.Amount.Amount:0} {Short(e.IssuerFirmId)}→{Short(e.OwnerFirmId)}");
-          break;
-        case OwnershipChanged e:
-          _ownershipChanges++;
-          Note(clock, $"own {e.Fraction:0.##} of {Short(e.IssuerFirmId)} → {Short(e.OwnerFirmId)}");
-          break;
-        case CreditFrozenSet e:
-          _creditFreezes++;
-          Note(clock, $"credit FROZEN {Short(e.FirmId)}");
-          break;
-        case FacilityAbsorbed e:
-          _facilitiesAbsorbed++;
-          Note(clock, $"absorb facility {Short(e.FromFirmId)}→{Short(e.ToFirmId)}");
-          break;
-        case FacilityUpgraded e:
-          _facilityUpgrades++;
-          Note(clock, $"upgrade ×{e.CapacityFactor:0.##} cost {e.Cost.Amount:0} {Short(e.OwnerFirmId)}");
-          break;
-        case FacilityUpgradeFailed e:
-          _facilityUpgradeFails++;
-          Note(clock, $"upgrade FAIL {e.Reason}");
-          break;
-      }
-    }
+      PulseObserver.Observe(this, events[i], clock);
 
     _eventCursor = events.Count;
     MaybeCaptureMilestone();
@@ -375,4 +280,109 @@ public sealed class CreditCirculation
 
   private string Short(FirmId id) =>
     _firmNames.TryGetValue(id, out var name) ? name : id.Value.ToString("N")[..8];
+
+  private static class PulseObserver
+  {
+    public static void Observe(CreditCirculation self, object pulseEvent, SimulationHour clock)
+    {
+      if (TryObserveCounters(self, pulseEvent))
+        return;
+      ObserveLogged(self, pulseEvent, clock);
+    }
+
+    private static bool TryObserveCounters(CreditCirculation self, object pulseEvent) =>
+      pulseEvent switch
+      {
+        HouseholdCreditsIssued e => Apply(self, () => self._wagesDistributed += e.Amount.Amount),
+        ProcurementFilled e => Apply(self, () => self._importSpend += e.UnitPrice.Amount * e.Quantity.Value),
+        ExportFilled e => Apply(self, () =>
+        {
+          self._exportFills++;
+          self._exportQty += e.Quantity.Value;
+          self._exportRevenue += e.Revenue.Amount;
+        }),
+        TransportTollPaid e => Apply(self, () => self._tollsToTreasury += e.Amount.Amount),
+        BatchProduced e => Apply(self, () => self._produced += e.Quantity.Value),
+        GoodsSold e => Apply(self, () => self._retailSold += e.Quantity.Value),
+        GoodsSoldInterFirm e => Apply(self, () =>
+        {
+          self._b2bFills++;
+          self._b2bQty += e.Quantity.Value;
+        }),
+        TransferGoodsFailed e => Apply(self, () =>
+        {
+          if (string.Equals(e.Reason, "cash", StringComparison.OrdinalIgnoreCase))
+            self._b2bFailCash++;
+          else
+            self._b2bFailStock++;
+        }),
+        HubOrderFilled e => Apply(self, () =>
+        {
+          self._bookFills++;
+          self._bookFillQty += e.Quantity.Value;
+        }),
+        ShipmentDeparted => Apply(self, () => self._departed++),
+        ShipmentPlanFailed e => Apply(self, () =>
+          self._planFailReasons[e.Reason] = self._planFailReasons.GetValueOrDefault(e.Reason) + 1),
+        InterestAccrued e => Apply(self, () => self._interestAccrued += e.Amount.Amount),
+        LoanRepaid e => Apply(self, () => self._interestPaid += e.Amount.Amount),
+        _ => false
+      };
+
+    private static bool Apply(CreditCirculation self, Action mutate)
+    {
+      mutate();
+      return true;
+    }
+
+    private static void ObserveLogged(CreditCirculation self, object pulseEvent, SimulationHour clock)
+    {
+      switch (pulseEvent)
+      {
+        case LoanOriginated e:
+          ObserveLoanOriginated(self, e, clock);
+          break;
+        case LoanDefaulted e:
+          self._loansDefaulted++;
+          self.Note(clock, $"DEFAULT {self.Short(e.BorrowerFirmId)} owe {e.PrincipalRemaining.Amount:0}");
+          break;
+        case DividendPaid e:
+          self._dividends++;
+          self._dividendCash += e.Amount.Amount;
+          self.Note(clock, $"dividend {e.Amount.Amount:0} {self.Short(e.IssuerFirmId)}→{self.Short(e.OwnerFirmId)}");
+          break;
+        case OwnershipChanged e:
+          self._ownershipChanges++;
+          self.Note(clock, $"own {e.Fraction:0.##} of {self.Short(e.IssuerFirmId)} → {self.Short(e.OwnerFirmId)}");
+          break;
+        case CreditFrozenSet e:
+          self._creditFreezes++;
+          self.Note(clock, $"credit FROZEN {self.Short(e.FirmId)}");
+          break;
+        case FacilityAbsorbed e:
+          self._facilitiesAbsorbed++;
+          self.Note(clock, $"absorb facility {self.Short(e.FromFirmId)}→{self.Short(e.ToFirmId)}");
+          break;
+        case FacilityUpgraded e:
+          self._facilityUpgrades++;
+          self.Note(clock, $"upgrade ×{e.CapacityFactor:0.##} cost {e.Cost.Amount:0} {self.Short(e.OwnerFirmId)}");
+          break;
+        case FacilityUpgradeFailed e:
+          self._facilityUpgradeFails++;
+          self.Note(clock, $"upgrade FAIL {e.Reason}");
+          break;
+      }
+    }
+
+    private static void ObserveLoanOriginated(CreditCirculation self, LoanOriginated e, SimulationHour clock)
+    {
+      self._loansOriginated++;
+      self.Note(clock, $"loan {e.Principal.Amount:0} {self.Short(e.LenderFirmId)}→{self.Short(e.BorrowerFirmId)}");
+      if (e.BorrowerFirmId.Value.ToString("N").Contains("00000000c0", StringComparison.Ordinal))
+      {
+        self._trampVentures++;
+        self.Note(clock, $"VENTURE hull loan {e.Principal.Amount:0}");
+      }
+    }
+  }
 }

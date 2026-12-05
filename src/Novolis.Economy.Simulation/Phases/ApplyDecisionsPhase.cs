@@ -17,6 +17,17 @@ public sealed class ApplyDecisionsPhase : ISimulationPhase
   /// <inheritdoc />
   public ValueTask ExecuteAsync(SimulationContext context, CancellationToken cancellationToken)
   {
+    RunAgentTicks(context, cancellationToken);
+    var world = context.State.World;
+    var hour = context.State.Clock;
+    foreach (var command in context.State.DequeueCommands())
+      ApplyDecisionsCommands.ApplyQueuedCommand(context, world, hour, command);
+
+    return ValueTask.CompletedTask;
+  }
+
+  private static void RunAgentTicks(SimulationContext context, CancellationToken cancellationToken)
+  {
     var world = context.State.World;
     var hour = context.State.Clock;
     foreach (var agent in context.Agents.OrderBy(a => a.FirmId.Value))
@@ -36,240 +47,9 @@ public sealed class ApplyDecisionsPhase : ISimulationPhase
         agent.LastDecision,
         random.State));
     }
-
-    foreach (var command in context.State.DequeueCommands())
-    {
-      switch (command)
-      {
-        case RegisterFirm register:
-          if (register.FirmId != default && !string.IsNullOrWhiteSpace(register.Name))
-          {
-            world.EnsureFirm(register.FirmId, register.Name);
-          }
-
-          break;
-        case SetRetailPrice price:
-        {
-          var key = (price.FirmId, price.FacilityId, price.ProductId);
-          var previous = world.RetailPrices.GetValueOrDefault(key, Money.Zero);
-          world.RetailPrices[key] = price.Price;
-          context.State.AppendEvent(new RetailPriceChanged(
-            hour.Date, price.FirmId, price.FacilityId, price.ProductId, previous, price.Price));
-          break;
-        }
-        case SetProductionPlan plan:
-          world.ProductionPlans[(plan.FirmId, plan.FacilityId, plan.ProductId)] = plan.RatePerHour;
-          context.State.AppendEvent(new ProductionPlanSet(
-            hour, plan.FirmId, plan.FacilityId, plan.ProductId, plan.RatePerHour));
-          break;
-        case PlaceProcurementOrder order:
-          world.PendingProcurement.Add(order);
-          break;
-        case PlaceExportOrder export:
-          world.PendingExports.Add(export);
-          break;
-        case IssueShipment shipment:
-          world.PendingShipments.Add(shipment);
-          break;
-        case PlanShipment plan:
-          world.PendingPlanShipments.Add(plan);
-          break;
-        case PlanReposition reposition:
-          world.PendingPlanRepositions.Add(reposition);
-          break;
-        case SetAvailableLabor labor:
-          world.AvailableLaborHours[labor.FirmId] = labor.HoursPerTick;
-          break;
-        case TransferGoodsForCash xfer:
-          TryTransferGoodsForCash(world, context, hour, xfer);
-          break;
-        case PostHubOrder post:
-          PostOrder(world, context, hour, post);
-          break;
-        case CancelHubOrder cancel:
-        {
-          var order = world.HubOrders.FirstOrDefault(o => o.Id == cancel.OrderId);
-          if (order is not null)
-          {
-            world.HubOrders.Remove(order);
-          }
-
-          break;
-        }
-        case OriginateLoan originate:
-        {
-          if (world.IsCreditFrozen(originate.BorrowerFirmId))
-          {
-            break;
-          }
-
-          Loan? loan = null;
-          if (world.IsHousehold(originate.LenderFirmId))
-          {
-            var cohort = world.FindCohortByHousehold(originate.LenderFirmId);
-            if (cohort is null || !world.IsAboveComfort(cohort))
-            {
-              break;
-            }
-
-            var after = cohort.BudgetRemaining.Amount - originate.Principal.Amount;
-            if (after <= world.ComfortFloor(cohort).Amount
-                || !world.TryDebitHouseholdBudget(originate.LenderFirmId, originate.Principal))
-            {
-              break;
-            }
-
-            loan = LoanEngine.TryOriginateHouseholdLender(
-              world.Ledgers,
-              originate,
-              hour,
-              () => LoanId.From(CreateLoanGuid(world, context.State, originate)));
-            if (loan is null)
-            {
-              world.CreditHouseholdBudget(originate.LenderFirmId, originate.Principal);
-            }
-          }
-          else
-          {
-            loan = LoanEngine.TryOriginate(
-              world.Ledgers,
-              originate,
-              hour,
-              () => LoanId.From(CreateLoanGuid(world, context.State, originate)));
-          }
-
-          if (loan is not null)
-          {
-            world.Loans.Add(loan);
-            CoreClaimBridge.SyncLoan(world, loan);
-            context.State.AppendEvent(new LoanOriginated(
-              hour, loan.Id, loan.LenderFirmId, loan.BorrowerFirmId,
-              originate.Principal, loan.AnnualInterestRate, loan.DueAt));
-          }
-
-          break;
-        }
-        case RepayLoan repay:
-        {
-          var loan = world.Loans.FirstOrDefault(l => l.Id.Equals(repay.LoanId));
-          if (loan is not null)
-          {
-            CoreClaimBridge.HydrateLoan(world, loan);
-            var householdLender = world.IsHousehold(loan.LenderFirmId);
-            var paid = LoanEngine.TryRepay(
-              loan,
-              world.Ledgers,
-              repay.Amount,
-              hour,
-              householdLender,
-              householdLender ? world.CreditHouseholdBudget : null);
-            if (paid.Amount > 0m)
-            {
-              CoreClaimBridge.SyncLoan(world, loan);
-              context.State.AppendEvent(new LoanRepaid(hour, loan.Id, paid, loan.PrincipalRemaining));
-            }
-          }
-
-          break;
-        }
-        case AssignOwnership assign:
-        {
-          if (OwnershipEngine.TryAssign(
-                world.OwnershipClaims,
-                assign.IssuerFirmId,
-                assign.OwnerFirmId,
-                assign.Fraction,
-                world.CanIssueShares))
-          {
-            CoreOwnershipBridge.SyncIssuer(world, assign.IssuerFirmId);
-            context.State.AppendEvent(new OwnershipChanged(
-              hour, assign.IssuerFirmId, assign.OwnerFirmId, assign.Fraction));
-          }
-
-          break;
-        }
-        case TransferOwnership transfer:
-        {
-          if (OwnershipEngine.TryTransfer(
-                world.OwnershipClaims,
-                transfer.IssuerFirmId,
-                transfer.FromOwnerFirmId,
-                transfer.ToOwnerFirmId,
-                transfer.Fraction,
-                world.CanIssueShares))
-          {
-            CoreOwnershipBridge.SyncIssuer(world, transfer.IssuerFirmId);
-            var fromFrac = world.OwnershipClaims
-              .FirstOrDefault(c =>
-                c.IssuerFirmId.Equals(transfer.IssuerFirmId)
-                && c.OwnerFirmId.Equals(transfer.FromOwnerFirmId))
-              ?.Fraction ?? 0m;
-            var toFrac = world.OwnershipClaims
-              .FirstOrDefault(c =>
-                c.IssuerFirmId.Equals(transfer.IssuerFirmId)
-                && c.OwnerFirmId.Equals(transfer.ToOwnerFirmId))
-              ?.Fraction ?? 0m;
-            context.State.AppendEvent(new OwnershipChanged(
-              hour, transfer.IssuerFirmId, transfer.FromOwnerFirmId, fromFrac));
-            context.State.AppendEvent(new OwnershipChanged(
-              hour, transfer.IssuerFirmId, transfer.ToOwnerFirmId, toFrac));
-          }
-
-          break;
-        }
-        case DeclareDividend div:
-        {
-          foreach (var (owner, amount) in OwnershipEngine.TryDeclareDividend(
-                     CoreOwnershipBridge.ClaimsFor(world, div.IssuerFirmId).ToList(),
-                     world.Ledgers,
-                     div.IssuerFirmId,
-                     div.Total,
-                     hour.Date,
-                     world.IsHousehold,
-                     world.CreditHouseholdBudget))
-          {
-            context.State.AppendEvent(new DividendPaid(hour, div.IssuerFirmId, owner, amount));
-          }
-
-          break;
-        }
-        case PurchaseOwnership purchase:
-        {
-          TryPurchaseOwnership(world, context, hour, purchase);
-          break;
-        }
-        case UpgradeFacility upgrade:
-        {
-          var upgraded = DefaultConsequenceEngine.TryUpgradeFacility(
-            world, upgrade, hour, out var failReason);
-          if (upgraded is null)
-          {
-            context.State.AppendEvent(new FacilityUpgradeFailed(
-              hour, upgrade.FacilityId, failReason ?? "failed"));
-          }
-          else
-          {
-            context.State.AppendEvent(new FacilityUpgraded(
-              hour,
-              upgraded.Id,
-              upgraded.FirmId,
-              upgrade.Cost,
-              upgrade.CapacityFactor,
-              upgraded.ManufacturingCapacity));
-          }
-
-          break;
-        }
-        case AccountingPeriodClose:
-          // Handled in CloseAccountingPeriodPhase when due; ignore as immediate command.
-          break;
-      }
-    }
-
-    return ValueTask.CompletedTask;
   }
 
-  private static void TryPurchaseOwnership(
+  internal static void TryPurchaseOwnership(
     EconomyWorld world,
     SimulationContext context,
     SimulationHour hour,
@@ -364,7 +144,7 @@ public sealed class ApplyDecisionsPhase : ISimulationPhase
       hour, purchase.IssuerFirmId, purchase.BuyerFirmId, purchase.Fraction, purchase.Price));
   }
 
-  private static void PostOrder(
+  internal static void PostOrder(
     EconomyWorld world,
     SimulationContext context,
     SimulationHour hour,
@@ -389,7 +169,7 @@ public sealed class ApplyDecisionsPhase : ISimulationPhase
     // Posted/cancelled quotes are high-churn; omit from the event log (fills still emit).
   }
 
-  private static Guid CreateHubOrderId(
+  internal static Guid CreateHubOrderId(
     EconomyWorld world,
     SimulationState simulation,
     PostHubOrder post)
@@ -413,7 +193,7 @@ public sealed class ApplyDecisionsPhase : ISimulationPhase
     }
   }
 
-  private static Guid CreateLoanGuid(
+  internal static Guid CreateLoanGuid(
     EconomyWorld world,
     SimulationState simulation,
     OriginateLoan request)
@@ -436,7 +216,7 @@ public sealed class ApplyDecisionsPhase : ISimulationPhase
     }
   }
 
-  private static void TryTransferGoodsForCash(
+  internal static void TryTransferGoodsForCash(
     EconomyWorld world,
     SimulationContext context,
     SimulationHour hour,

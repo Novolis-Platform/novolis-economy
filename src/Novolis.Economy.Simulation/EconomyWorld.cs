@@ -361,154 +361,9 @@ public sealed class EconomyWorld : IAgentWorldView
   }
 
   /// <summary>World fingerprint for determinism hashing.</summary>
-  public ulong Fingerprint()
-  {
-    const ulong offset = 14695981039346656037UL;
-    const ulong prime = 1099511628211UL;
-    var hash = offset;
-    hash = (hash ^ Inventory.Fingerprint()) * prime;
-    hash = (hash ^ MarketBook.Fingerprint()) * prime;
-    hash = (hash ^ (ulong)MonetaryClosure) * prime;
-    if (ExternalSectorFirmId is { } externalSector)
-    {
-      hash = (hash ^ HashGuid(externalSector.Value)) * prime;
-    }
+  public ulong Fingerprint() => EconomyWorldFingerprint.Compute(this);
 
-    foreach (var b in decimal.GetBits(ExternalTrade.ImportsPaid.Amount))
-    {
-      hash = (hash ^ (ulong)(uint)b) * prime;
-    }
-
-    foreach (var b in decimal.GetBits(ExternalTrade.ExportsReceived.Amount))
-    {
-      hash = (hash ^ (ulong)(uint)b) * prime;
-    }
-
-    foreach (var (product, quantity) in ExternalTrade.ImportsByProduct
-               .OrderBy(kv => kv.Key.Value))
-    {
-      hash = (hash ^ HashGuid(product.Value)) * prime;
-      foreach (var b in decimal.GetBits(quantity.Value))
-      {
-        hash = (hash ^ (ulong)(uint)b) * prime;
-      }
-    }
-
-    foreach (var (product, quantity) in ExternalTrade.ExportsByProduct
-               .OrderBy(kv => kv.Key.Value))
-    {
-      hash = (hash ^ HashGuid(product.Value)) * prime;
-      foreach (var b in decimal.GetBits(quantity.Value))
-      {
-        hash = (hash ^ (ulong)(uint)b) * prime;
-      }
-    }
-
-    foreach (var order in RecurringProcurement
-               .OrderBy(order => order.BuyerFirmId.Value)
-               .ThenBy(order => order.ProductId.Value))
-    {
-      hash = (hash ^ HashGuid(order.BuyerFirmId.Value)) * prime;
-      hash = (hash ^ HashGuid(order.Destination.Value)) * prime;
-      hash = (hash ^ HashGuid(order.ProductId.Value)) * prime;
-      hash = (hash ^ HashDecimal(order.Quantity.Value)) * prime;
-      hash = (hash ^ HashDecimal(order.MaxUnitPrice.Amount)) * prime;
-    }
-
-    foreach (var order in RecurringExports
-               .OrderBy(order => order.SellerFirmId.Value)
-               .ThenBy(order => order.ProductId.Value))
-    {
-      hash = (hash ^ HashGuid(order.SellerFirmId.Value)) * prime;
-      hash = (hash ^ HashGuid(order.Origin.Value)) * prime;
-      hash = (hash ^ HashGuid(order.ProductId.Value)) * prime;
-      hash = (hash ^ HashDecimal(order.Quantity.Value)) * prime;
-      hash = (hash ^ HashDecimal(order.MinUnitPrice.Amount)) * prime;
-    }
-
-    foreach (var ledger in Ledgers.Values.OrderBy(l => l.FirmId.Value))
-    {
-      hash = (hash ^ ledger.Fingerprint()) * prime;
-    }
-
-    hash = (hash ^ (ulong)Shipments.Count(s => s.Status == ShipmentStatus.InTransit)) * prime;
-    hash = (hash ^ (ulong)RetailPrices.Count) * prime;
-    foreach (var (key, price) in RetailPrices.OrderBy(kv => kv.Key.Firm.Value).ThenBy(kv => kv.Key.Product.Value))
-    {
-      hash = (hash ^ HashGuid(key.Product.Value)) * prime;
-      foreach (var b in decimal.GetBits(price.Amount))
-      {
-        hash = (hash ^ (ulong)(uint)b) * prime;
-      }
-    }
-
-    foreach (var cohort in Cohorts.OrderBy(c => c.Definition.Id.Value))
-    {
-      foreach (var b in decimal.GetBits(cohort.BudgetRemaining.Amount))
-      {
-        hash = (hash ^ (ulong)(uint)b) * prime;
-      }
-    }
-
-    foreach (var entity in Entities.Values.OrderBy(e => e.Id.Value))
-    {
-      hash = (hash ^ (ulong)(uint)entity.Kind) * prime;
-      hash = (hash ^ (entity.CreditFrozen ? 1UL : 0UL)) * prime;
-      if (entity.RegistryId is { } reg)
-      {
-        hash = (hash ^ HashString(reg)) * prime;
-      }
-    }
-
-    foreach (var claim in OwnershipClaims
-               .OrderBy(c => c.IssuerFirmId.Value)
-               .ThenBy(c => c.OwnerFirmId.Value))
-    {
-      hash = (hash ^ HashGuid(claim.IssuerFirmId.Value)) * prime;
-      hash = (hash ^ HashGuid(claim.OwnerFirmId.Value)) * prime;
-      foreach (var b in decimal.GetBits(claim.Fraction))
-      {
-        hash = (hash ^ (ulong)(uint)b) * prime;
-      }
-    }
-
-    hash = (hash ^ (ulong)CoreState.Period) * prime;
-    hash = (hash ^ HashGuid(CoreState.MonetaryAssetId.Value)) * prime;
-    foreach (var entity in CoreState.Entities.Values.OrderBy(e => e.Id.Value))
-    {
-      hash = (hash ^ HashGuid(entity.Id.Value)) * prime;
-      hash = (hash ^ (ulong)entity.Kind) * prime;
-      foreach (var b in decimal.GetBits(CashLedger.Balance(CoreState, entity.Id).Amount))
-      {
-        hash = (hash ^ (ulong)(uint)b) * prime;
-      }
-    }
-
-    foreach (var (key, position) in CoreState.PositionState.OrderBy(pair => pair.Key))
-    {
-      hash = (hash ^ HashString(key)) * prime;
-      foreach (var b in decimal.GetBits(position.Quantity))
-      {
-        hash = (hash ^ (ulong)(uint)b) * prime;
-      }
-    }
-
-    foreach (var claim in ClaimLedger.Snapshot(CoreState).Values.OrderBy(c => c.Id.Value))
-    {
-      hash = (hash ^ HashGuid(claim.Id.Value)) * prime;
-      hash = (hash ^ HashGuid(claim.Creditor.Value)) * prime;
-      hash = (hash ^ HashGuid(claim.Debtor.Value)) * prime;
-      hash = (hash ^ HashGuid(claim.Principal.Asset.Value)) * prime;
-      foreach (var b in decimal.GetBits(claim.Principal.Quantity))
-      {
-        hash = (hash ^ (ulong)(uint)b) * prime;
-      }
-    }
-
-    return hash;
-  }
-
-  private static ulong HashGuid(Guid value)
+  internal static ulong HashGuid(Guid value)
   {
     var bytes = value.ToByteArray();
     const ulong offset = 14695981039346656037UL;
@@ -522,7 +377,7 @@ public sealed class EconomyWorld : IAgentWorldView
     return hash;
   }
 
-  private static ulong HashString(string value)
+  internal static ulong HashString(string value)
   {
     const ulong offset = 14695981039346656037UL;
     const ulong prime = 1099511628211UL;

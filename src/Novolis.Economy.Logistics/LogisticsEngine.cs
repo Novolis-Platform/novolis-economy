@@ -162,234 +162,23 @@ public static class LogisticsEngine
     IReadOnlyDictionary<TransportCorridorId, TransportCorridor>? corridors = null,
     Dictionary<TransportHubId, int>? berthUsage = null,
     Func<FirmId, Money, bool>? tryPayToll = null,
-    Money fuelUnitCost = default)
-  {
-    hubs ??= new Dictionary<TransportHubId, TransportHub>();
-    corridors ??= new Dictionary<TransportCorridorId, TransportCorridor>();
-    berthUsage ??= new Dictionary<TransportHubId, int>();
-    if (fuelUnitCost.Amount <= 0m)
-    {
-      fuelUnitCost = Money.From(1m);
-    }
-
-    var delivered = new List<ActiveShipment>();
-    var crewByFirm = new Dictionary<FirmId, decimal>();
-    var fuelBurned = Quantity.Zero;
-    var fuelBurnValue = Money.Zero;
-    var fuelBurnByFirm = new Dictionary<FirmId, Money>();
-    var tollsPaid = Money.Zero;
-    var fuelBunkered = Quantity.Zero;
-    var driveWear = 0m;
-    var legStarts = new List<(ActiveShipment Shipment, TransportCorridorId CorridorId)>();
-    var hubArrivals = new List<(ActiveShipment Shipment, TransportHubId HubId)>();
-
-    foreach (var shipment in shipments
-               .Where(s => s.Status == ShipmentStatus.InTransit)
-               .OrderBy(s => s.Id.Value))
-    {
-      shipment.CrewLaborThisTick = 0m;
-
-      if (shipment.IsLegacy)
-      {
-        AdvanceLegacy(shipment, inventory, routes, delivered);
-        continue;
-      }
-
-      if (shipment.Vehicle is null || corridors.Count == 0 || hubs.Count == 0)
-      {
-        shipment.Phase = ShipmentPhase.Cancelled;
-        shipment.Status = ShipmentStatus.Cancelled;
-        continue;
-      }
-
-      switch (shipment.Phase)
-      {
-        case ShipmentPhase.WaitingBerth:
-          if (!TryClaimBerth(shipment.CurrentHubId, hubs, berthUsage))
-          {
-            break;
-          }
-
-          if (shipment.LegIndex >= shipment.Itinerary.LegCount)
-          {
-            StartFinalUnload(shipment, hubs, inventory, delivered);
-          }
-          else
-          {
-            if (!EnsureFuelForNextLeg(
-                  shipment, inventory, hubs, corridors, fuelUnitCost, ref fuelBunkered))
-            {
-              DeferAtHubForFuelOrToll(shipment, inventory, hubs, delivered);
-              break;
-            }
-
-            BeginLeg(shipment, corridors, tryPayToll, ref tollsPaid, legStarts);
-            if (shipment.Phase == ShipmentPhase.Underway)
-            {
-              shipment.HubStallHours = 0;
-            }
-            else if (shipment.Phase == ShipmentPhase.Loading)
-            {
-              DeferAtHubForFuelOrToll(shipment, inventory, hubs, delivered);
-            }
-          }
-
-          break;
-
-        case ShipmentPhase.Loading:
-        case ShipmentPhase.Unloading:
-          if (shipment.SegmentHoursRemaining > 0)
-          {
-            shipment.SegmentHoursRemaining--;
-          }
-
-          if (shipment.SegmentHoursRemaining > 0)
-          {
-            break;
-          }
-
-          if (shipment.Phase == ShipmentPhase.Unloading && shipment.LegIndex >= shipment.Itinerary.LegCount)
-          {
-            CompleteDelivery(shipment, inventory, hubs, delivered);
-            break;
-          }
-
-          if (shipment.LegIndex < shipment.Itinerary.LegCount)
-          {
-            if (!EnsureFuelForNextLeg(
-                  shipment, inventory, hubs, corridors, fuelUnitCost, ref fuelBunkered))
-            {
-              if (DeferAtHubForFuelOrToll(shipment, inventory, hubs, delivered))
-              {
-                break;
-              }
-
-              break;
-            }
-
-            BeginLegOrWait(shipment, corridors, hubs, berthUsage, tryPayToll, ref tollsPaid, legStarts);
-            if (shipment.Phase == ShipmentPhase.Underway)
-            {
-              shipment.HubStallHours = 0;
-            }
-            else if (shipment.Phase == ShipmentPhase.Loading
-                     && DeferAtHubForFuelOrToll(shipment, inventory, hubs, delivered))
-            {
-              break;
-            }
-          }
-
-          break;
-
-        case ShipmentPhase.Underway:
-        {
-          var crew = shipment.Vehicle.CrewLaborPerUnderwayHour;
-          shipment.CrewLaborThisTick = crew;
-          crewByFirm[shipment.FirmId] = crewByFirm.GetValueOrDefault(shipment.FirmId) + crew;
-
-          var loadFrac = shipment.Vehicle.CargoCapacity.Value <= 0m
-            ? 1m
-            : shipment.Quantity.Value / shipment.Vehicle.CargoCapacity.Value;
-          var legDifficulty = 1m;
-          if (shipment.Itinerary.LegCount > 0
-              && shipment.LegIndex < shipment.Itinerary.LegCount
-              && corridors.TryGetValue(shipment.Itinerary.CorridorIds[shipment.LegIndex], out var wearCor))
-          {
-            legDifficulty = wearCor.Difficulty;
-          }
-
-          var wearTick = TransitProfiles.WearForUnderwayHour(
-            shipment.TransitProfile, loadFrac, legDifficulty);
-          shipment.DriveWearAccrued += wearTick;
-          driveWear += wearTick;
-
-          if (shipment.FuelProductId is not null && shipment.LegHoursTotal > 0)
-          {
-            var burnThisHour = Quantity.From(shipment.PlannedLegBurn.Value / shipment.LegHoursTotal);
-            if (shipment.SegmentHoursRemaining <= 1)
-            {
-              var burnedSoFar = Quantity.From(
-                shipment.PlannedLegBurn.Value * (shipment.LegHoursTotal - shipment.SegmentHoursRemaining) /
-                shipment.LegHoursTotal);
-              burnThisHour = Quantity.From(Math.Max(0m, shipment.PlannedLegBurn.Value - burnedSoFar.Value));
-            }
-
-            burnThisHour = Quantity.From(Math.Min(burnThisHour.Value, shipment.OnboardFuel.Value));
-            shipment.OnboardFuel = Quantity.From(Math.Max(0m, shipment.OnboardFuel.Value - burnThisHour.Value));
-            fuelBurned = Quantity.From(fuelBurned.Value + burnThisHour.Value);
-            var burnValue = Money.From(burnThisHour.Value * fuelUnitCost.Amount);
-            fuelBurnValue = Money.From(fuelBurnValue.Amount + burnValue.Amount);
-            if (burnValue.Amount > 0m)
-            {
-              fuelBurnByFirm[shipment.FirmId] =
-                Money.From(fuelBurnByFirm.GetValueOrDefault(shipment.FirmId).Amount + burnValue.Amount);
-            }
-          }
-
-          shipment.SegmentHoursRemaining--;
-          if (shipment.SegmentHoursRemaining > 0)
-          {
-            break;
-          }
-
-          var arrivedCorridor = corridors[shipment.Itinerary.CorridorIds[shipment.LegIndex]];
-          shipment.CurrentHubId = arrivedCorridor.To;
-          shipment.LegIndex++;
-          hubArrivals.Add((shipment, shipment.CurrentHubId));
-
-          if (shipment.LegIndex >= shipment.Itinerary.LegCount)
-          {
-            StartFinalUnload(shipment, hubs, inventory, delivered);
-          }
-          else
-          {
-            shipment.Phase = ShipmentPhase.Unloading;
-            shipment.SegmentHoursRemaining = Math.Max(0, hubs[shipment.CurrentHubId].DwellHours);
-            if (shipment.SegmentHoursRemaining == 0)
-            {
-              if (!EnsureFuelForNextLeg(
-                    shipment, inventory, hubs, corridors, fuelUnitCost, ref fuelBunkered))
-              {
-                DeferAtHubForFuelOrToll(shipment, inventory, hubs, delivered);
-                break;
-              }
-
-              BeginLegOrWait(shipment, corridors, hubs, berthUsage, tryPayToll, ref tollsPaid, legStarts);
-              if (shipment.Phase == ShipmentPhase.Underway)
-              {
-                shipment.HubStallHours = 0;
-              }
-              else if (shipment.Phase == ShipmentPhase.Loading)
-              {
-                DeferAtHubForFuelOrToll(shipment, inventory, hubs, delivered);
-              }
-            }
-          }
-
-          break;
-        }
-      }
-    }
-
-    return new LogisticsTickResult(
-      delivered,
-      crewByFirm,
-      fuelBurned,
-      fuelBurnValue,
-      fuelBurnByFirm,
-      tollsPaid,
-      fuelBunkered,
-      legStarts,
-      hubArrivals,
-      driveWear);
-  }
+    Money fuelUnitCost = default) =>
+    LogisticsEngineAdvanceHour.AdvanceHour(
+      shipments,
+      inventory,
+      routes,
+      hubs,
+      corridors,
+      berthUsage,
+      tryPayToll,
+      fuelUnitCost);
 
   /// <summary>
   /// Counts a fuel/toll stall hour. After <see cref="MaxHubStallHours"/>, unloads cargo at the
   /// current hub and cancels so the hull can resume work.
   /// </summary>
   /// <returns>True when the shipment was abandoned.</returns>
-  private static bool DeferAtHubForFuelOrToll(
+  internal static bool DeferAtHubForFuelOrToll(
     ActiveShipment shipment,
     InventoryStore inventory,
     IReadOnlyDictionary<TransportHubId, TransportHub> hubs,
@@ -428,7 +217,7 @@ public static class LogisticsEngine
     shipment.HubStallHours = 0;
   }
 
-  private static bool EnsureFuelForNextLeg(
+  internal static bool EnsureFuelForNextLeg(
     ActiveShipment shipment,
     InventoryStore inventory,
     IReadOnlyDictionary<TransportHubId, TransportHub> hubs,
@@ -482,7 +271,7 @@ public static class LogisticsEngine
     return true;
   }
 
-  private static void StartFinalUnload(
+  internal static void StartFinalUnload(
     ActiveShipment shipment,
     IReadOnlyDictionary<TransportHubId, TransportHub> hubs,
     InventoryStore inventory,
@@ -496,7 +285,7 @@ public static class LogisticsEngine
     }
   }
 
-  private static void AdvanceLegacy(
+  internal static void AdvanceLegacy(
     ActiveShipment shipment,
     InventoryStore inventory,
     IReadOnlyDictionary<FreightRouteId, FreightRoute> routes,
@@ -533,7 +322,7 @@ public static class LogisticsEngine
     delivered.Add(shipment);
   }
 
-  private static void CompleteDelivery(
+  internal static void CompleteDelivery(
     ActiveShipment shipment,
     InventoryStore inventory,
     IReadOnlyDictionary<TransportHubId, TransportHub> hubs,
@@ -583,7 +372,7 @@ public static class LogisticsEngine
     delivered.Add(shipment);
   }
 
-  private static void BeginLegOrWait(
+  internal static void BeginLegOrWait(
     ActiveShipment shipment,
     IReadOnlyDictionary<TransportCorridorId, TransportCorridor> corridors,
     IReadOnlyDictionary<TransportHubId, TransportHub>? hubs,
@@ -601,7 +390,7 @@ public static class LogisticsEngine
     BeginLeg(shipment, corridors, canPayToll, ref tollsPaid, legStarts);
   }
 
-  private static void BeginLeg(
+  internal static void BeginLeg(
     ActiveShipment shipment,
     IReadOnlyDictionary<TransportCorridorId, TransportCorridor> corridors,
     Func<FirmId, Money, bool>? tryPayToll,
@@ -637,7 +426,7 @@ public static class LogisticsEngine
     legStarts?.Add((shipment, corridorId));
   }
 
-  private static bool TryClaimBerth(
+  internal static bool TryClaimBerth(
     TransportHubId hubId,
     IReadOnlyDictionary<TransportHubId, TransportHub> hubs,
     Dictionary<TransportHubId, int> berthUsage)
