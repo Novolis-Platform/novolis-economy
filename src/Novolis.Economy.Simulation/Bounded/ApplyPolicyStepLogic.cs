@@ -99,7 +99,7 @@ internal static class ApplyPolicyStepLogic
     {
       [cohort.Id] = cohort with
       {
-        CashPerHousehold = cohort.CashPerHousehold + policy.TransferPerHousehold,
+        CashPerHousehold = cohort.CashPerHousehold + transferPerHousehold,
       },
     };
     next = next with { Cohorts = cohorts };
