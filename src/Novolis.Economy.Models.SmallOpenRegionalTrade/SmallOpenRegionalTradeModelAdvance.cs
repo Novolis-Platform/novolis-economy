@@ -29,10 +29,8 @@ internal static class SmallOpenRegionalTradeModelAdvance
         var journalStart = authority.Journal.Count;
         SmallOpenRegionalTradeModelAdvanceProduction.Apply(model, ref authority, out var producedFood);
         var (importedFuel, exportedFood) = SmallOpenRegionalTradeModelAdvanceTrade.Apply(model, ref authority, context);
-        var requestedFood = model.RequestedFood(state, context);
-        var foodPrice = model.FoodPrice(authority, requestedFood);
-        (authority, var soldFood) = model.SellFood(authority, requestedFood, foodPrice);
-        var unmetFoodDemand = Math.Max(0m, requestedFood - soldFood);
+        var foodMarket = SmallOpenRegionalTradeModelAdvanceFoodMarket.Apply(model, state, context, authority);
+        authority = foodMarket.Authority;
         authority = SmallOpenRegionalTradeModelAdvancePeriod.AdvanceIfBoundary(
             model,
             authority,
@@ -44,8 +42,8 @@ internal static class SmallOpenRegionalTradeModelAdvance
             importedFuel,
             exportedFood,
             producedFood,
-            soldFood,
-            unmetFoodDemand);
+            foodMarket.SoldFood,
+            foodMarket.UnmetFoodDemand);
 
         var receipts = model.CreateAdvanceReceipts(authority, journalStart, context.Tick);
         return SmallOpenRegionalTradeModelAdvanceMetrics.BuildResult(
@@ -53,12 +51,12 @@ internal static class SmallOpenRegionalTradeModelAdvance
             nextState,
             receipts,
             producedFood,
-            soldFood,
-            unmetFoodDemand,
+            foodMarket.SoldFood,
+            foodMarket.UnmetFoodDemand,
             importedFuel,
             exportedFood,
-            requestedFood,
-            foodPrice,
+            foodMarket.RequestedFood,
+            foodMarket.FoodPrice,
             authority);
     }
 }

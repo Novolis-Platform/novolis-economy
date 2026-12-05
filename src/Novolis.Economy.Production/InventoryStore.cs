@@ -85,43 +85,70 @@ public sealed class InventoryStore
     taken = [];
     totalCost = Money.Zero;
     if (quantity.Value <= 0m)
-    {
       return true;
-    }
 
     if (!_lots.TryGetValue(key, out var lots) || GetQuantity(key) < quantity)
-    {
       return false;
-    }
 
-    var remaining = quantity.Value;
+    totalCost = Money.From(TakeFifo(lots, quantity.Value, taken));
+    RemoveKeyIfEmpty(key, lots);
+    return true;
+  }
+
+  private decimal TakeFifo(List<ProductBatch> lots, decimal quantity, List<ProductBatch> taken)
+  {
+    var remaining = quantity;
     var cost = 0m;
     while (remaining > 0m && lots.Count > 0)
     {
-      var head = lots[0];
-      if (head.Quantity.Value <= remaining)
-      {
-        taken.Add(head);
-        cost += head.UnitCost.Amount * head.Quantity.Value;
-        remaining -= head.Quantity.Value;
-        lots.RemoveAt(0);
-      }
-      else
-      {
-        taken.Add(head with { Quantity = Quantity.From(remaining) });
-        cost += head.UnitCost.Amount * remaining;
-        lots[0] = head with { Quantity = Quantity.From(head.Quantity.Value - remaining) };
-        remaining = 0m;
-      }
+      var step = TakeFifoHead(lots, remaining, taken);
+      cost += step.Cost;
+      remaining = step.Remaining;
     }
 
-    totalCost = Money.From(cost);
+    return cost;
+  }
+
+  private static (decimal Remaining, decimal Cost) TakeFifoHead(
+    List<ProductBatch> lots,
+    decimal remaining,
+    List<ProductBatch> taken)
+  {
+    var head = lots[0];
+    if (head.Quantity.Value <= remaining)
+      return TakeFifoFullHead(lots, head, remaining, taken);
+
+    return TakeFifoPartialHead(lots, head, remaining, taken);
+  }
+
+  private static (decimal Remaining, decimal Cost) TakeFifoFullHead(
+    List<ProductBatch> lots,
+    ProductBatch head,
+    decimal remaining,
+    List<ProductBatch> taken)
+  {
+    taken.Add(head);
+    var cost = head.UnitCost.Amount * head.Quantity.Value;
+    lots.RemoveAt(0);
+    return (remaining - head.Quantity.Value, cost);
+  }
+
+  private static (decimal Remaining, decimal Cost) TakeFifoPartialHead(
+    List<ProductBatch> lots,
+    ProductBatch head,
+    decimal remaining,
+    List<ProductBatch> taken)
+  {
+    taken.Add(head with { Quantity = Quantity.From(remaining) });
+    var cost = head.UnitCost.Amount * remaining;
+    lots[0] = head with { Quantity = Quantity.From(head.Quantity.Value - remaining) };
+    return (0m, cost);
+  }
+
+  private void RemoveKeyIfEmpty(InventoryKey key, List<ProductBatch> lots)
+  {
     if (lots.Count == 0)
-    {
       _lots.Remove(key);
-    }
-
-    return true;
   }
 
   /// <summary>Fingerprint for hashing.</summary>
@@ -131,23 +158,35 @@ public sealed class InventoryStore
     const ulong prime = 1099511628211UL;
     var hash = offset;
     foreach (var key in _lots.Keys.OrderBy(k => k.FirmId.Value).ThenBy(k => k.LocationId.Value).ThenBy(k => k.ProductId.Value))
-    {
-      hash = (hash ^ StableIdentityHash.Guid(key.FirmId.Value)) * prime;
-      hash = (hash ^ StableIdentityHash.Guid(key.LocationId.Value)) * prime;
-      hash = (hash ^ StableIdentityHash.Guid(key.ProductId.Value)) * prime;
-      foreach (var lot in _lots[key])
-      {
-        foreach (var b in decimal.GetBits(lot.Quantity.Value))
-        {
-          hash = (hash ^ (ulong)(uint)b) * prime;
-        }
+      hash = MixKey(hash, prime, key, _lots[key]);
 
-        foreach (var b in decimal.GetBits(lot.UnitCost.Amount))
-        {
-          hash = (hash ^ (ulong)(uint)b) * prime;
-        }
-      }
-    }
+    return hash;
+  }
+
+  private static ulong MixKey(ulong hash, ulong prime, InventoryKey key)
+  {
+    hash = (hash ^ StableIdentityHash.Guid(key.FirmId.Value)) * prime;
+    hash = (hash ^ StableIdentityHash.Guid(key.LocationId.Value)) * prime;
+    hash = (hash ^ StableIdentityHash.Guid(key.ProductId.Value)) * prime;
+    return hash;
+  }
+
+  private ulong MixKey(ulong hash, ulong prime, InventoryKey key, IReadOnlyList<ProductBatch> lots)
+  {
+    hash = MixKey(hash, prime, key);
+    foreach (var lot in lots)
+      hash = MixLot(hash, prime, lot);
+
+    return hash;
+  }
+
+  private static ulong MixLot(ulong hash, ulong prime, ProductBatch lot)
+  {
+    foreach (var b in decimal.GetBits(lot.Quantity.Value))
+      hash = (hash ^ (ulong)(uint)b) * prime;
+
+    foreach (var b in decimal.GetBits(lot.UnitCost.Amount))
+      hash = (hash ^ (ulong)(uint)b) * prime;
 
     return hash;
   }

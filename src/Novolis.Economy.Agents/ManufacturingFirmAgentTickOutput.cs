@@ -2,7 +2,6 @@ using Novolis.Economy;
 using Novolis.Economy.Abstractions;
 using Novolis.Economy.Markets;
 using Novolis.Economy.Production;
-using FacilityId = Novolis.Economy.Production.FacilityId;
 
 namespace Novolis.Economy.Agents;
 
